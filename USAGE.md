@@ -39,6 +39,8 @@ Both give the same data. With `--parallel` the output can be larger when there a
 
 - `meta.parquet`: zstd-compressed. Written through a temporary file, so a failed run does not leave a partial file.
 - `meta.errors.csv`: `source_path` and error for each file that could not be read. Rewritten on every run.
+- `meta.mixed_vr.csv`: columns found with more than one DICOM type (VR). One line per column and VR, with
+  `count` (files, or items inside a sequence), the type it is `stored_as`, and `changes_kind`. Rewritten on every run.
 - Warnings on stderr: unreadable files, possible PHI, `BurnedInAnnotation=YES`, duplicate `SOPInstanceUID`, unparseable dates.
 
 The exit code is 0 on success and 1 if there was nothing readable or the data did not fit the schema.
@@ -128,7 +130,9 @@ after loading. Repeated values are compressed on disk for every type.
 - **Several values** (`ImageType`, `WindowCenter`): a list, if the DICOM dictionary allows more than one value or the data has more than one.
 - **Sequences**: `list<struct>`, nested as deeply as the files are. The struct holds every child tag seen in any file.
 - **Missing and empty**: both are null. For a sequence, absent is null and present but empty is `[]`. A sequence whose items never have any fields is `list<null>`.
-- **Conflicting VRs** between files: numbers widen, anything else becomes text.
+- **Conflicting VRs** between files: numbers widen, anything else becomes text. A warning is printed
+  only when the mix changes the kind of data: numbers, text, dates and binary do not mix, or a UN value
+  could not be read as the other VR. Harmless mixes, such as `US` with `SS`, appear only in the CSV.
 - **Unknown VR (UN):** some software drops the type of private tags when it rewrites a file.
   Bytes that hold an encoded sequence are parsed as one. Other UN values are decoded with
   the VR the same attribute most often has in the other files of the run. An attribute that

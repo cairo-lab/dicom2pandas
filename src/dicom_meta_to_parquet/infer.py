@@ -64,6 +64,7 @@ class Stats:
     dict_vr: str = ""
     dict_vm: str = ""
     vrs: set = field(default_factory=set)
+    seen: Counter = field(default_factory=Counter)  # VRs as found in the files
     vr_counts: Counter = field(default_factory=Counter)  # known VRs only
     unknown: Counter = field(default_factory=Counter)  # raw VR UN values
     count: int = 0  # non-null values
@@ -122,7 +123,9 @@ def collect(records, stats: dict | None = None) -> dict:
                 s.vrs.add(f.vr)
                 s.sequence = True
                 collect(f.value, s.children)
-            elif f.vr == "UN" and not f.bulk:
+                continue
+            s.seen[f.vr] += 1
+            if f.vr == "UN" and not f.bulk:
                 # Typed by finish(), once every file has been seen.
                 s.plain = True
                 s.unknown[b"".join(f.value)] += 1

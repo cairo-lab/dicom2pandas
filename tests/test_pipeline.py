@@ -1,3 +1,4 @@
+import csv
 import datetime as dt
 import hashlib
 
@@ -316,6 +317,37 @@ def test_markers_are_uint8(tmp_path):
     assert code == 0 and str(frame["BitsStored"].dtype) == "UInt16"
     for name, value in (("HighBit", 11), ("PixelRepresentation", 0), ("PlanarConfiguration", 0)):
         assert str(frame[name].dtype) == "UInt8" and frame[name].iloc[0] == value
+
+
+def test_mixed_vrs_are_reported(tmp_path, capsys):
+    root = tmp_path / "in"
+    root.mkdir()
+    creator = (0x00290010, "LO", "ACME")
+    pairs = {  # element: VR and value in file a, then in file b
+        0x00291001: (("US", 1), ("SS", -1)),  # both numbers
+        0x00291002: (("IS", "5"), ("LO", "secret")),  # number and text
+        0x00291003: (("US", 7), ("UN", b"\x09\x00")),  # recovered
+        0x00291004: (("US", 7), ("UN", b"abc")),  # cannot be read as US
+        0x00291005: (("LO", "x"), ("SH", "y")),  # both text
+    }
+    for index, name in enumerate("ab"):
+        elements = [(tag, *pair[index]) for tag, pair in pairs.items()]
+        sequence = Sequence([item(SeriesNumber="1")])
+        write(root / name, elements=[creator, *elements], AnatomicRegionSequence=sequence)
+    code, output = run(root, tmp_path)
+    assert code == 0
+
+    with (tmp_path / "out.mixed_vr.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    changes = {r["column"][-7:]: r["changes_kind"] for r in rows}
+    assert changes == {"01_ACME": "no", "02_ACME": "yes", "03_ACME": "no",
+                       "04_ACME": "yes", "05_ACME": "no"}
+    assert len(rows) == 10 and {r["count"] for r in rows} == {"1"}
+
+    log = capsys.readouterr().err
+    assert "tag_0029xx02_ACME has mixed VRs (IS: 1, LO: 1); stored as string" in log
+    assert log.count("has mixed VRs") == 2 and "5 columns have mixed VRs" in log
+    assert "secret" not in log
 
 
 def test_value_parsers():

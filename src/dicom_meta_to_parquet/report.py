@@ -1,6 +1,9 @@
 """Warnings about sensitive content. Only names and counts, never values."""
 
 from collections import Counter
+from typing import NamedTuple
+
+from .read import BINARY_VRS
 
 SENSITIVE_KEYWORDS = {
     "AccessionNumber",
@@ -30,6 +33,55 @@ SENSITIVE_KEYWORDS = {
     "StudyID",
 }
 SENSITIVE_VRS = {"PN", "LT", "ST", "UT"}
+# VRs of one kind can be mixed without changing what the data is.
+VR_KINDS = {
+    "number": {"US", "SS", "UL", "SL", "IS", "DS", "FL", "FD", "SV", "UV"},
+    "text": {"AE", "AS", "CS", "LO", "SH", "UI", "UR", "UC", "PN", "LT", "ST", "UT"},
+    "binary": BINARY_VRS - {"UN"},
+}
+
+
+class MixedVR(NamedTuple):
+    column: str  # dotted path inside sequences
+    vrs: list  # (VR, occurrences), most common first
+    stored_as: str
+    changes_kind: bool
+
+
+def _type_name(spec) -> str:
+    if isinstance(spec, str):
+        return spec
+    if "list" in spec:
+        return f"list<{_type_name(spec['list'])}>"
+    return "struct"
+
+
+def _kind(vr: str) -> str:
+    return next((kind for kind, vrs in VR_KINDS.items() if vr in vrs), vr)
+
+
+def mixed_vrs(stats: dict, columns: dict, prefix: str = "") -> list[MixedVR]:
+    """Columns found with more than one VR. Call after ``infer.finish``."""
+    found = []
+    for name, s in stats.items():
+        spec = columns.get(name)
+        if s.sequence:
+            try:
+                children = spec["list"]["struct"]
+            except (KeyError, TypeError):  # a pinned schema may differ
+                children = {}
+            found += mixed_vrs(s.children, children, f"{prefix}{name}.")
+        if len(s.seen) < 2:
+            continue
+        stored = "" if spec is None else _type_name(spec)
+        known = s.seen.keys() - {"UN"}
+        # A bulk column holds length and hash whatever the VR was. UN that is
+        # still there after finish() could not be read as the other VR.
+        changes = "bulk" not in stored and (
+            len({_kind(vr) for vr in known}) > 1 or ("UN" in s.vrs and bool(known))
+        )
+        found.append(MixedVR(prefix + name, s.seen.most_common(), stored, changes))
+    return found
 
 
 def _sensitive(record: dict, prefix: str, found: set) -> None:

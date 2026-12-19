@@ -13,7 +13,7 @@ from . import schema
 from .convert import SchemaError, write_batches
 from .infer import collect, finish, infer
 from .read import find_files, normalize_deny, read_all, read_batches, resolve_record
-from .report import Report
+from .report import Report, mixed_vrs
 from .spool import Spool
 
 DEFAULT_WORKERS = min(16, os.cpu_count() or 1)
@@ -67,7 +67,9 @@ def main(argv=None) -> int:
         parser.error(str(exc))
 
     errors_path = args.output.with_suffix(".errors.csv")
-    outputs = [args.output, errors_path, args.config, args.schema, args.write_schema]
+    mixed_path = args.output.with_suffix(".mixed_vr.csv")
+    outputs = [args.output, errors_path, mixed_path]
+    outputs += [args.config, args.schema, args.write_schema]
     files = find_files(args.input, exclude=[p for p in outputs if p])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if not args.parallel:
@@ -84,6 +86,17 @@ def main(argv=None) -> int:
             )
         finally:
             pool.shutdown(cancel_futures=True)
+
+
+def _write_mixed(path: Path, mixed: list) -> None:
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["column", "vr", "count", "stored_as", "changes_kind"])
+        for m in mixed:
+            writer.writerows(
+                (m.column, vr, count, m.stored_as, "yes" if m.changes_kind else "no")
+                for vr, count in m.vrs
+            )
 
 
 def _convert(args, config, pinned, files, errors_path, pool, workers, staged) -> int:
@@ -113,6 +126,8 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         writer.writerows((r.path, r.error) for r in bad)
     if bad:
         _log(f"warning: {len(bad)} files could not be read; see {errors_path}")
+    mixed_path = args.output.with_suffix(".mixed_vr.csv")
+    _write_mixed(mixed_path, [])
     if not count:
         _log("error: no readable DICOM files")
         return 1
@@ -132,6 +147,14 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
             columns = schema.PROVENANCE | infer(stats, config)
         else:
             columns = schema.without(pinned, normalize_deny(config.deny))
+        mixed = mixed_vrs(stats, columns)
+        _write_mixed(mixed_path, mixed)
+        for m in mixed:
+            if m.changes_kind:
+                counts = ", ".join(f"{vr}: {count}" for vr, count in m.vrs)
+                _log(f"warning: {m.column} has mixed VRs ({counts}); stored as {m.stored_as}")
+        if mixed:
+            _log(f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
         stats.clear()
         _log(f"writing {count} rows")
         rows, messages = write_batches(resolved(), columns, args.output)
