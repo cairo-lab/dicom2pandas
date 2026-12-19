@@ -298,6 +298,12 @@ def find_files(root: Path, exclude=()) -> list[Path]:
     return sorted(found)
 
 
+def read_all(files, root: Path, deny=frozenset()) -> list[FileResult]:
+    """Read every file in this process and keep all the results."""
+    deny = normalize_deny(deny)
+    return [read_file(f, root, deny) for f in files]
+
+
 def read_batches(
     files, root: Path, deny=frozenset(), pool: Executor | None = None, batch_size=2000
 ):

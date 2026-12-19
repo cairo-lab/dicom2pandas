@@ -4,6 +4,7 @@ import argparse
 import csv
 import os
 import sys
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -11,8 +12,12 @@ from . import config as config_module
 from . import schema
 from .convert import SchemaError, write_batches
 from .infer import collect, finish, infer
-from .read import find_files, normalize_deny, read_batches, resolve_record
+from .read import find_files, normalize_deny, read_all, read_batches, resolve_record
 from .report import Report
+from .spool import Spool
+
+DEFAULT_WORKERS = min(16, os.cpu_count() or 1)
+DEFAULT_BATCH_SIZE = 2000
 
 
 def _log(message: str) -> None:
@@ -28,13 +33,30 @@ def main(argv=None) -> int:
     parser.add_argument("--config", type=Path, help="TOML configuration")
     parser.add_argument("--schema", type=Path, help="use this schema instead of inferring")
     parser.add_argument("--write-schema", type=Path, help="save the schema used")
-    parser.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 1))
     parser.add_argument(
-        "--batch-size", type=int, default=2000, help="files held in memory at a time"
+        "--parallel",
+        action="store_true",
+        help="for large file sets: several processes, staging batches on disk",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        help=f"reader processes with --parallel (default: {DEFAULT_WORKERS})",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        help=f"files per batch with --parallel (default: {DEFAULT_BATCH_SIZE})",
     )
     args = parser.parse_args(argv)
-    if args.batch_size < 1:
-        parser.error("--batch-size must be at least 1")
+    for flag, value in (("--workers", args.workers), ("--batch-size", args.batch_size)):
+        if value is None:
+            continue
+        if not args.parallel:
+            parser.error(f"{flag} needs --parallel")
+        if value < 1:
+            parser.error(f"{flag} must be at least 1")
+    workers = (args.workers or DEFAULT_WORKERS) if args.parallel else 1
 
     if not args.input.is_dir():
         parser.error(f"not a directory: {args.input}")
@@ -47,38 +69,51 @@ def main(argv=None) -> int:
     errors_path = args.output.with_suffix(".errors.csv")
     outputs = [args.output, errors_path, args.config, args.schema, args.write_schema]
     files = find_files(args.input, exclude=[p for p in outputs if p])
-    pool = ProcessPoolExecutor(args.workers) if args.workers > 1 else None
-    try:
-        return _convert(args, config, pinned, files, errors_path, pool)
-    finally:
-        if pool:
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    if not args.parallel:
+        return _convert(args, config, pinned, files, errors_path, None, 1, [])
+    # Beside the output, since it holds the same PHI and may need much space.
+    # The directory is readable only by this user and is removed afterwards.
+    with tempfile.TemporaryDirectory(
+        prefix=".dicom2parquet-", dir=args.output.parent
+    ) as directory:
+        pool = ProcessPoolExecutor(workers)
+        try:
+            return _convert(
+                args, config, pinned, files, errors_path, pool, workers, Spool(directory)
+            )
+        finally:
             pool.shutdown(cancel_futures=True)
 
 
-def _convert(args, config, pinned, files, errors_path, pool) -> int:
-    def batches(paths):
-        return read_batches(paths, args.input, config.deny, pool, args.batch_size)
+def _convert(args, config, pinned, files, errors_path, pool, workers, staged) -> int:
+    """Read every file once, then type and write what ``staged`` holds."""
+    if args.parallel:
+        _log(f"reading {len(files)} files with {workers} processes")
+        size = args.batch_size or DEFAULT_BATCH_SIZE
+        incoming = read_batches(files, args.input, config.deny, pool, size)
+    else:
+        _log(f"reading {len(files)} files into memory with one process")
+        incoming = [read_all(files, args.input, config.deny)]
 
-    # Pass 1: find the unreadable files and summarize every column.
-    _log(f"pass 1 of 2: reading {len(files)} files with {args.workers} workers")
-    stats, good, bad = {}, [], []
-    for results in batches(files):
-        collect((r.record for r in results if r.record is not None), stats)
-        for r, path in zip(results, files[len(good) + len(bad) :]):
-            if r.record is None:
-                bad.append(r)
-            else:
-                good.append(path)
+    # Summarize every column while reading; types are chosen at the end.
+    stats, bad, count = {}, [], 0
+    for results in incoming:
+        good = [r for r in results if r.record is not None]
+        bad.extend(r for r in results if r.record is None)
+        collect((r.record for r in good), stats)
+        if good:
+            staged.append(good)
+            count += len(good)
 
     # Always rewritten, so that it never describes an earlier run.
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     with errors_path.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["source_path", "error"])
         writer.writerows((r.path, r.error) for r in bad)
     if bad:
         _log(f"warning: {len(bad)} files could not be read; see {errors_path}")
-    if not good:
+    if not count:
         _log("error: no readable DICOM files")
         return 1
 
@@ -86,10 +121,8 @@ def _convert(args, config, pinned, files, errors_path, pool) -> int:
     report = Report()
 
     def resolved():
-        for results in batches(good):
+        for results in staged:
             for r in results:
-                if r.record is None:
-                    raise ValueError(f"{r.path} changed during the run: {r.error}")
                 resolve_record(r.record, known)
                 report.add(r.record)
             yield results
@@ -100,8 +133,7 @@ def _convert(args, config, pinned, files, errors_path, pool) -> int:
         else:
             columns = schema.without(pinned, normalize_deny(config.deny))
         stats.clear()
-        # Pass 2: convert and write.
-        _log(f"pass 2 of 2: writing {len(good)} rows")
+        _log(f"writing {count} rows")
         rows, messages = write_batches(resolved(), columns, args.output)
     except (SchemaError, ValueError) as exc:
         _log(f"error: {exc}")

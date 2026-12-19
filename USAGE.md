@@ -7,7 +7,8 @@ with one row per image. Pixel data is never read.
 
 ```bash
 uv sync
-uv run dicom2parquet INPUT_DIR -o meta.parquet
+uv run dicom2parquet INPUT_DIR -o meta.parquet              # in memory, one process
+uv run dicom2parquet INPUT_DIR -o meta.parquet --parallel   # large file sets
 ```
 
 | Option | Meaning |
@@ -17,8 +18,22 @@ uv run dicom2parquet INPUT_DIR -o meta.parquet
 | `--config FILE` | TOML configuration (see below). |
 | `--write-schema FILE` | Save the schema that was used, as JSON. |
 | `--schema FILE` | Use a saved schema instead of inferring one. |
-| `--workers N` | Reader processes. Default: CPU count, at most 16. |
-| `--batch-size N` | Files converted at a time, and per Parquet row group. Default: 2000. Smaller uses less memory. |
+| `--parallel` | Use several processes and convert in batches. Default: off. See below. |
+| `--workers N` | Number of processes, with `--parallel` only. Default: CPU count, at most 16. |
+| `--batch-size N` | With `--parallel` only: files converted at a time, and per Parquet row group. Default: 2000. Smaller uses less memory. |
+
+### The two modes
+
+| | Default | `--parallel` |
+|---|---|---|
+| Processes | One | Several |
+| Each file is read | Once | Once |
+| Headers are held | In memory (about 5 GB for 36,000 MRI headers) | On disk, about two batches in memory |
+| Parquet row groups | One | One per batch |
+
+With `--parallel`, each batch is staged, exactly as read, in a temporary `.dicom2parquet-*` directory beside the output. Types are chosen once every file has been seen, and the batches are then converted. The directory is readable only by you and is removed when the run ends. **It holds the same PHI as the images**, so delete it by hand if a run is killed. It needs free space beside the output.
+
+Both give the same data. With `--parallel` the output can be larger when there are many columns, because each row group repeats their bookkeeping.
 
 ### Outputs
 
@@ -147,8 +162,7 @@ pandas is not a dependency of this project.
 - **The Parquet file alone cannot fully render** images that use LUTs or overlays. Re-read the file named in `source_path` and check it against the stored `sha256`.
 - Text inside pixels (`BurnedInAnnotation`) is not detected or removed.
 - The PHI warnings are a prompt to review, not de-identification. Dates and UIDs are not flagged.
-- Every file is read twice: once to choose the types, once to write. Files must not change during a run.
-- About two batches of headers are in memory at once. What still grows with the number of files is small: file paths, `SOPInstanceUID`s, and the distinct values of each column.
+- With `--parallel`, file paths, `SOPInstanceUID`s and the distinct values of each column still grow with the number of files, though far more slowly than the headers.
 
 ## Tests
 
