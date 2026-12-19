@@ -1,0 +1,125 @@
+"""Turn records into an Arrow table that matches a schema, and write it."""
+
+import os
+from collections import Counter
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from .read import FileResult, bulk_summary
+from .schema import PROVENANCE, arrow_schema
+from .values import INT_RANGES, fits_float32, parse_date, parse_datetime, parse_time, to_int, to_number
+
+PARSERS = {"date32": parse_date, "time64": parse_time, "timestamp": parse_datetime}
+
+
+class SchemaError(ValueError):
+    """Data does not fit the schema. Messages name columns, never values."""
+
+
+class _Converter:
+    def __init__(self):
+        self.problems = Counter()  # (path, reason)
+        self.unparsed = Counter()  # path of a date or time column
+        self.hashed = Counter()  # inline values in a column that holds bulk data
+
+    def record(self, record: dict, columns: dict, prefix: str = "") -> dict:
+        for name in record.keys() - columns.keys():
+            self.problems[prefix + name, "not in the schema"] += 1
+        return {
+            name: self.field(record.get(name), spec, prefix + name)
+            for name, spec in columns.items()
+        }
+
+    def field(self, f, spec, path: str):
+        if f is None:
+            return None
+        is_sequence = isinstance(spec, dict) and isinstance(spec["list"], dict)
+        if is_sequence != (f.vr == "SQ"):
+            self.problems[path, "sequence and non-sequence mixed"] += 1
+            return None
+        if is_sequence:
+            children = spec["list"]["struct"]
+            items = [self.record(item, children, path + ".") for item in f.value]
+            return items if children else [None] * len(items)
+        if spec == "bulk":
+            if f.bulk:
+                return f.value
+            if not f.value:
+                return None
+            # The column is bulk because of other files; summarize these too.
+            self.hashed[path] += 1
+            if all(isinstance(v, bytes) for v in f.value):
+                return bulk_summary(b"".join(f.value))
+            return bulk_summary("\\".join(map(str, f.value)).encode())
+        if f.bulk:
+            self.problems[path, "bulk data in a non-bulk column"] += 1
+            return None
+        if not f.value:
+            return None
+        if isinstance(spec, dict):
+            return [None if v is None else self.value(v, spec["list"], path) for v in f.value]
+        if len(f.value) > 1:
+            self.problems[path, "several values in a single-valued column"] += 1
+            return None
+        return self.value(f.value[0], spec, path)
+
+    def value(self, value, kind: str, path: str):
+        if value is None:
+            return None
+        result = None
+        if kind in ("string", "category"):
+            return value.decode("latin-1") if isinstance(value, bytes) else str(value)
+        if kind == "binary":
+            result = value if isinstance(value, bytes) else None
+        elif kind in PARSERS:
+            result = PARSERS[kind](str(value))
+            if result is None:
+                self.unparsed[path] += 1
+            return result
+        elif kind in INT_RANGES:
+            number = to_int(value)
+            low, high = INT_RANGES[kind]
+            result = number if number is not None and low <= number <= high else None
+        elif kind == "float64" or fits_float32(value):
+            number = to_number(value)
+            result = None if number is None else float(number)
+        if result is None:
+            self.problems[path, f"value does not fit {kind}"] += 1
+        return result
+
+
+def build_table(results: list[FileResult], columns: dict) -> tuple[pa.Table, list[str]]:
+    """Return the table and warnings about values that were not kept as written."""
+    converter = _Converter()
+    data_columns = {n: s for n, s in columns.items() if n not in PROVENANCE}
+    rows = []
+    for result in results:
+        row = converter.record(result.record, data_columns)
+        row["source_path"] = result.path
+        row["file_size"] = result.size
+        rows.append(row)
+    if converter.problems:
+        lines = [
+            f"  {path}: {reason} ({count} times)"
+            for (path, reason), count in sorted(converter.problems.items())
+        ]
+        raise SchemaError("data does not fit the schema:\n" + "\n".join(lines))
+    schema = arrow_schema(columns)
+    arrays = [pa.array([row.get(f.name) for row in rows], type=f.type) for f in schema]
+    messages = [
+        f"{name}: {count} unparseable values stored as null"
+        for name, count in sorted(converter.unparsed.items())
+    ] + [
+        f"{name}: {count} small values stored as length and hash, like the large ones"
+        for name, count in sorted(converter.hashed.items())
+    ]
+    return pa.Table.from_arrays(arrays, schema=schema), messages
+
+
+def write_table(table: pa.Table, path: Path) -> None:
+    """Write via a temporary file so a failed run leaves no partial output."""
+    temporary = path.with_name(path.name + ".tmp")
+    pq.write_table(table, temporary, compression="zstd")
+    os.replace(temporary, path)

@@ -1,0 +1,264 @@
+import datetime as dt
+import hashlib
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+from pydicom.sequence import Sequence
+from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+from dicom_meta_to_parquet.cli import main
+from dicom_meta_to_parquet.values import fits_float32, parse_datetime, parse_time
+
+
+def item(**attributes):
+    ds = Dataset()
+    for key, value in attributes.items():
+        setattr(ds, key, value)
+    return ds
+
+
+def write(path, elements=(), **attributes):
+    meta = FileMetaDataset()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.1"
+    meta.MediaStorageSOPInstanceUID = generate_uid()
+    ds = FileDataset(str(path), {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.SOPInstanceUID = meta.MediaStorageSOPInstanceUID
+    for key, value in attributes.items():
+        setattr(ds, key, value)
+    for tag, vr, value in elements:
+        ds.add_new(tag, vr, value)
+    ds.save_as(path, enforce_file_format=True)
+
+
+@pytest.fixture
+def source(tmp_path):
+    root = tmp_path / "in"
+    (root / "sub").mkdir(parents=True)
+    write(
+        root / "a",
+        Rows=100,
+        Modality="CR",
+        PatientName="Secret^Name",
+        ReferringPhysicianName="",
+        ImageType=["DERIVED", "PRIMARY"],
+        WindowCenter="100",
+        StudyDate="20070427",
+        StudyTime="114849.5",
+        ExposureTime="50",
+        SeriesNumber="1",
+        Sensitivity="4.00000000E+02",
+        DetectorTemperature="30.049999",
+        RequestAttributesSequence=Sequence(
+            [
+                item(
+                    RequestedProcedureID="1",
+                    ScheduledProtocolCodeSequence=Sequence(
+                        [item(CodeValue="BLD", CodeMeaning="secret")]
+                    ),
+                )
+            ]
+        ),
+        AcquisitionContextSequence=Sequence([]),
+        elements=[
+            (0x60003000, "OW", b"\x01\x02" * 100),
+            (0x00290010, "LO", "ACME 1.0"),
+            (0x00291001, "LO", "private"),
+            (0x00720082, "SV", [2**40]),  # SelectorSVValue
+        ],
+    )
+    write(
+        root / "sub" / "b",
+        Rows=200,
+        Modality="CR",
+        ImageType=["DERIVED"],
+        WindowCenter=["1.5", "2"],
+        StudyDate="not-a-date",
+        SeriesNumber="70000",
+        ExposureTime="60",
+        AcquisitionContextSequence=Sequence([]),
+    )
+    write(root / "c", Rows=300, Modality="CR", ImageType=["DERIVED"], RequestAttributesSequence=Sequence([]))
+    (root / "empty").touch()
+    return root
+
+
+def run(source, tmp_path, *extra, config=None):
+    output = tmp_path / "out.parquet"
+    args = [str(source), "-o", str(output), "--workers", "1", *extra]
+    if config:
+        (tmp_path / "c.toml").write_text(config)
+        args += ["--config", str(tmp_path / "c.toml")]
+    return main(args), output
+
+
+def read(path):
+    table = pq.read_table(path)
+    return table, {row["source_path"]: row for row in table.to_pylist()}
+
+
+def test_types_and_values(source, tmp_path, capsys):
+    code, output = run(source, tmp_path)
+    assert code == 0
+    table, rows = read(output)
+    kind = lambda name: table.schema.field(name).type
+
+    assert kind("Rows") == pa.uint16()  # rendering: VR range, not observed
+    assert kind("WindowCenter") == pa.list_(pa.float64())
+    assert kind("SeriesNumber") == pa.int32()
+    assert kind("ExposureTime") == pa.int8()
+    assert kind("Sensitivity") == pa.int16()
+    assert kind("DetectorTemperature") == pa.float32()
+    assert kind("SelectorSVValue") == pa.list_(pa.int64())
+    assert kind("Modality") == pa.dictionary(pa.int32(), pa.string())
+    assert kind("PatientName") == pa.string()
+    assert kind("ImageType") == pa.list_(pa.dictionary(pa.int32(), pa.string()))
+    assert kind("StudyDate") == pa.date32()
+    assert kind("StudyTime") == pa.time64("us")
+
+    a, b, c = rows["a"], rows["sub/b"], rows["c"]
+    assert a["StudyDate"] == dt.date(2007, 4, 27) and b["StudyDate"] is None
+    assert a["StudyTime"] == dt.time(11, 48, 49, 500000)
+    assert a["WindowCenter"] == [100.0] and b["WindowCenter"] == [1.5, 2.0]
+    assert a["OverlayData_6000"] == {
+        "length": 200,
+        "sha256": hashlib.sha256(b"\x01\x02" * 100).hexdigest(),
+    }
+    assert a["tag_0029xx01_ACME_1_0"] == "private"
+    request = a["RequestAttributesSequence"][0]
+    assert request["ScheduledProtocolCodeSequence"][0]["CodeValue"] == "BLD"
+    assert b["RequestAttributesSequence"] is None and c["RequestAttributesSequence"] == []
+    assert a["ReferringPhysicianName"] is None
+    assert a["AcquisitionContextSequence"] == [] and c["AcquisitionContextSequence"] is None
+
+    assert "empty" in (tmp_path / "out.errors.csv").read_text()
+    log = capsys.readouterr().err
+    assert "possible PHI in PatientName (1 files)" in log
+    assert "Secret" not in log and "ReferringPhysicianName" not in log
+    assert "StudyDate: 1 unparseable" in log
+
+
+def test_deny_at_depth_and_overrides(source, tmp_path, capsys):
+    code, output = run(
+        source,
+        tmp_path,
+        config='deny = ["PatientName", "0008,0104"]\n[types]\nRows = "int64"\n',
+    )
+    assert code == 0
+    table, rows = read(output)
+    assert "PatientName" not in table.column_names
+    code_item = rows["a"]["RequestAttributesSequence"][0]["ScheduledProtocolCodeSequence"][0]
+    assert code_item == {"CodeValue": "BLD"}
+    assert table.schema.field("Rows").type == pa.int64()
+    assert "PatientName" not in capsys.readouterr().err
+
+
+def test_pinned_schema_round_trip_and_mismatch(source, tmp_path, capsys):
+    schema = tmp_path / "schema.json"
+    code, output = run(source, tmp_path, "--write-schema", str(schema))
+    first = pq.read_table(output)
+    code, output = run(source, tmp_path, "--schema", str(schema))
+    assert code == 0 and pq.read_table(output).equals(first)
+
+    output.unlink()
+    write(source / "d", SeriesNumber="3000000000", ExposureTime="1000", KVP="70")
+    code, output = run(source, tmp_path, "--schema", str(schema))
+    assert code == 1 and not output.exists()
+    log = capsys.readouterr().err
+    assert "KVP: not in the schema" in log
+    assert "ExposureTime: value does not fit int8" in log
+    assert "3000000000" not in log
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(2**31 - 1, pa.int32()), (2**32 - 1, pa.uint32()), (2**32, pa.int64())],
+)
+def test_int64_boundaries(tmp_path, value, expected):
+    root = tmp_path / "in"
+    root.mkdir()
+    write(root / "a", SeriesNumber=str(value))
+    code, output = run(root, tmp_path)
+    assert code == 0
+    assert pq.read_table(output).schema.field("SeriesNumber").type == expected
+
+
+def test_vr_conflict_and_mixed_bulk(tmp_path):
+    root = tmp_path / "in"
+    root.mkdir()
+    # FilterMaterial is CS; some files in the wild carry it as LT.
+    write(root / "a", elements=[(0x00187050, "LT", "x"), (0x00420011, "OB", b"ab")])
+    write(root / "b", elements=[(0x00187050, "IS", "5"), (0x00420011, "OB", b"z" * 100)])
+    code, output = run(root, tmp_path)
+    assert code == 0
+    table, rows = read(output)
+    assert rows["a"]["FilterMaterial"] == ["x"] and rows["b"]["FilterMaterial"] == ["5"]
+    assert rows["a"]["EncapsulatedDocument"]["length"] == 2
+    assert rows["b"]["EncapsulatedDocument"]["length"] == 100
+
+
+def test_unknown_vr_is_recovered_from_other_files(tmp_path):
+    root = tmp_path / "in"
+    root.mkdir()
+    creator = (0x00290010, "LO", "ACME")
+    # An item holding one private element, implicit VR little endian.
+    element = b"\x29\x00\x10\x00\x04\x00\x00\x00ACME"
+    encoded = b"\xfe\xff\x00\xe0" + len(element).to_bytes(4, "little") + element
+    numbers = "\\".join(["1.5"] * 30)  # longer than the inline limit
+    write(
+        root / "a",
+        elements=[
+            creator,
+            (0x00291001, "SQ", Sequence([item()])),
+            (0x00291002, "US", 7),
+            (0x00291003, "DS", numbers.split("\\")),
+        ],
+    )
+    write(
+        root / "b",
+        elements=[
+            creator,
+            (0x00291001, "UN", encoded),
+            (0x00291002, "UN", b"\x09\x00"),
+            (0x00291003, "UN", numbers.encode()),
+            (0x00291004, "UN", b"z" * 100),
+        ],
+    )
+    code, output = run(root, tmp_path)
+    assert code == 0
+    table, rows = read(output)
+    assert len(rows["b"]["tag_0029xx01_ACME"]) == 1
+    assert rows["b"]["tag_0029xx02_ACME"] == 9
+    assert rows["b"]["tag_0029xx03_ACME"] == [1.5] * 30
+    assert rows["b"]["tag_0029xx04_ACME"]["length"] == 100
+
+
+def test_private_blocks_never_overwrite_each_other(tmp_path):
+    root = tmp_path / "in"
+    root.mkdir()
+    write(
+        root / "a",
+        elements=[
+            (0x00290010, "LO", "ACME"),
+            (0x00290011, "LO", "ACME"),
+            (0x00291001, "LO", "first"),
+            (0x00291101, "LO", "second"),
+            (0x00311001, "LO", "no creator 1"),
+            (0x00311101, "LO", "no creator 2"),
+        ],
+    )
+    code, output = run(root, tmp_path)
+    assert code == 0
+    row = read(output)[1]["a"]
+    assert row["tag_0029xx01_ACME"] == "first"
+    assert row["tag_0029xx01_ACME_00291101"] == "second"
+    assert row["tag_00311001"] == "no creator 1"
+    assert row["tag_00311101"] == "no creator 2"
+
+
+def test_value_parsers():
+    assert parse_time("24") is None
+    assert parse_datetime("20070626102154+0200") == dt.datetime(2007, 6, 26, 8, 21, 54)
+    assert fits_float32("0.189") and not fits_float32("123456.789012")
