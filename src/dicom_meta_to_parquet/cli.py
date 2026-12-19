@@ -146,7 +146,9 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         if pinned is None:
             columns = schema.PROVENANCE | infer(stats, config)
         else:
-            columns = schema.without(pinned, normalize_deny(config.deny))
+            kept = schema.without(pinned, normalize_deny(config.deny))
+            kept.pop("source_path", None)  # replaced by source_dir and file_name
+            columns = schema.PROVENANCE | kept
         mixed = mixed_vrs(stats, columns)
         _write_mixed(mixed_path, mixed)
         for m in mixed:
@@ -157,7 +159,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
             _log(f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
         stats.clear()
         _log(f"writing {count} rows")
-        rows, messages = write_batches(resolved(), columns, args.output)
+        rows, messages = write_batches(resolved(), columns, args.output, args.input)
     except (SchemaError, ValueError) as exc:
         _log(f"error: {exc}")
         return 1

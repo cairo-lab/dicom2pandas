@@ -22,7 +22,7 @@ SCALARS = {
     "timestamp": pa.timestamp("us"),
     "bulk": pa.struct([("length", pa.int64()), ("sha256", pa.string())]),
 }
-PROVENANCE = {"source_path": "string", "file_size": "int64"}
+PROVENANCE = {"source_dir": "category", "file_name": "string", "file_size": "int64"}
 
 
 def arrow_type(spec) -> pa.DataType:

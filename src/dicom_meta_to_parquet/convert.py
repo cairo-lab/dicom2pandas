@@ -100,19 +100,24 @@ class _Converter:
             for name, count in sorted(self.hashed.items())
         ]
 
-    def table(self, results: list[FileResult], columns: dict, schema: pa.Schema) -> pa.Table:
+    def table(
+        self, results: list[FileResult], columns: dict, schema: pa.Schema, root: Path
+    ) -> pa.Table:
         data_columns = {n: s for n, s in columns.items() if n not in PROVENANCE}
         rows = []
         for result in results:
             row = self.record(result.record, data_columns)
-            row["source_path"] = result.path
+            directory, name = os.path.split(result.path)
+            row["source_dir"], row["file_name"] = str(Path(root, directory)), name
             row["file_size"] = result.size
             rows.append(row)
         arrays = [pa.array([row.get(f.name) for row in rows], type=f.type) for f in schema]
         return pa.Table.from_arrays(arrays, schema=schema)
 
 
-def write_batches(batches, columns: dict, path: Path) -> tuple[int, list[str]]:
+def write_batches(
+    batches, columns: dict, path: Path, root: Path
+) -> tuple[int, list[str]]:
     """Write one row group per batch of results. Returns row count and warnings.
 
     Output goes to a temporary file, so a failed run leaves no partial output.
@@ -124,7 +129,7 @@ def write_batches(batches, columns: dict, path: Path) -> tuple[int, list[str]]:
     try:
         with pq.ParquetWriter(temporary, schema, compression="zstd") as writer:
             for results in batches:
-                table = converter.table(results, columns, schema)
+                table = converter.table(results, columns, schema, root)
                 # After a problem, keep going only to report all of them.
                 if not converter.problems:
                     writer.write_table(table)

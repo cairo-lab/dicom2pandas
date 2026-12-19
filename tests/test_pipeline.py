@@ -1,6 +1,7 @@
 import csv
 import datetime as dt
 import hashlib
+import os
 
 import pandas
 import pyarrow as pa
@@ -98,7 +99,11 @@ def run(source, tmp_path, *extra, config=None):
 
 def read(path):
     table = pq.read_table(path)
-    return table, {row["source_path"]: row for row in table.to_pylist()}
+    root = path.parent / "in"
+    rows = {}
+    for row in table.to_pylist():
+        rows[os.path.relpath(os.path.join(row["source_dir"], row["file_name"]), root)] = row
+    return table, rows
 
 
 def test_types_and_values(source, tmp_path, capsys):
@@ -348,6 +353,21 @@ def test_mixed_vrs_are_reported(tmp_path, capsys):
     assert "tag_0029xx02_ACME has mixed VRs (IS: 1, LO: 1); stored as string" in log
     assert log.count("has mixed VRs") == 2 and "5 columns have mixed VRs" in log
     assert "secret" not in log
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [("in", ["in", "in", "in/sub"]), ("./in/", ["in", "in", "in/sub"])],
+)
+def test_source_columns(source, tmp_path, monkeypatch, given, expected):
+    monkeypatch.chdir(tmp_path)  # source_dir starts with the input as given
+    assert main([given, "-o", "out.parquet"]) == 0
+    frame = pandas.read_parquet("out.parquet")
+    assert list(frame.columns[:3]) == ["source_dir", "file_name", "file_size"]
+    assert str(frame["source_dir"].dtype) == "category"
+    assert frame["source_dir"].tolist() == expected
+    assert frame["file_name"].tolist() == ["a", "c", "b"]
+    assert "source_path" not in frame
 
 
 def test_value_parsers():

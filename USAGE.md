@@ -68,7 +68,7 @@ SeriesNumber = "category"
 Type names: `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64`
 `float32` `float64` `string` `category` `binary` `date32` `time64` `timestamp`.
 
-`source_path` and `file_size` cannot be denied or retyped.
+`source_dir`, `file_name` and `file_size` cannot be denied.
 
 ### Keeping the schema stable across batches
 
@@ -92,7 +92,8 @@ a name, `{"list": type}` or `{"struct": {name: type}}`.
 - Repeating groups carry the group: `OverlayData_6000`.
 - Private tags: `tag_GGGGxxEE_<creator>`. Unknown public tags, and private tags with no creator: `tag_GGGGEEEE`. If one file has two blocks with the same creator, the second column also gets the full tag.
 - Group length elements `(gggg,0000)` and pixel data are dropped.
-- Added: `source_path` (relative to the input directory; the unique row key) and `file_size`.
+- Added: `source_dir` (the folder, starting with `INPUT_DIR` as you typed it; categorical), `file_name` and `file_size`.
+  `source_dir` and `file_name` together are the unique row key.
 
 ### Types
 
@@ -187,6 +188,14 @@ items = df["VOILUTSequence"].explode().dropna()
 voi = pd.DataFrame(items.tolist(), index=items.index)
 ```
 
+To rebuild file paths:
+
+```python
+paths = df["source_dir"].astype("string") + "/" + df["file_name"]
+```
+
+If `INPUT_DIR` was relative, so are these paths. Give an absolute `INPUT_DIR` to record full ones.
+
 ### In pyarrow
 
 ```python
@@ -195,10 +204,10 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 # One row per sequence item.
-table = pq.read_table("meta.parquet", columns=["source_path", "SourceImageSequence"])
+table = pq.read_table("meta.parquet", columns=["file_name", "SourceImageSequence"])
 sequence = table["SourceImageSequence"].combine_chunks()
 items = pa.table({
-    "source_path": table["source_path"].take(pc.list_parent_indices(sequence)),
+    "file_name": table["file_name"].take(pc.list_parent_indices(sequence)),
     "item": pc.list_flatten(sequence),
 }).flatten()
 ```
@@ -207,7 +216,7 @@ pandas is needed only to run the tests, not to convert.
 
 ## Limits
 
-- **The Parquet file alone cannot fully render** images that use LUTs or overlays. Re-read the file named in `source_path` and check it against the stored `sha256`.
+- **The Parquet file alone cannot fully render** images that use LUTs or overlays. Re-read the file at `source_dir`/`file_name` and check it against the stored `sha256`.
 - Text inside pixels (`BurnedInAnnotation`) is not detected or removed.
 - The PHI warnings are a prompt to review, not de-identification. Dates and UIDs are not flagged.
 - With `--parallel`, file paths, `SOPInstanceUID`s and the distinct values of each column still grow with the number of files, though far more slowly than the headers.
