@@ -14,6 +14,7 @@ from .convert import SchemaError, write_batches
 from .infer import collect, finish, infer
 from .read import find_files, normalize_deny, read_all, read_batches, resolve_record
 from .report import Report, mixed_vrs
+from .series import KEY, split_by_series
 from .spool import Spool
 
 DEFAULT_WORKERS = min(16, os.cpu_count() or 1)
@@ -48,6 +49,12 @@ def main(argv=None) -> int:
         type=int,
         help=f"files per batch with --parallel (default: {DEFAULT_BATCH_SIZE})",
     )
+    parser.add_argument(
+        "--by-series",
+        action="store_true",
+        help="write one row per series to OUTPUT, and what differs between files "
+        "to OUTPUT's name with .files.parquet",
+    )
     args = parser.parse_args(argv)
     for flag, value in (("--workers", args.workers), ("--batch-size", args.batch_size)):
         if value is None:
@@ -69,6 +76,8 @@ def main(argv=None) -> int:
     errors_path = args.output.with_suffix(".errors.csv")
     mixed_path = args.output.with_suffix(".mixed_vr.csv")
     outputs = [args.output, errors_path, mixed_path]
+    if args.by_series:
+        outputs.append(_files_path(args.output))
     outputs += [args.config, args.schema, args.write_schema]
     files = find_files(args.input, exclude=[p for p in outputs if p])
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +95,30 @@ def main(argv=None) -> int:
             )
         finally:
             pool.shutdown(cancel_futures=True)
+
+
+def _files_path(output: Path) -> Path:
+    return output.with_suffix(".files.parquet")
+
+
+def _write_by_series(args, batches, columns: dict) -> list[str]:
+    """Write the per-file table aside, then split it into the two outputs."""
+    if KEY not in columns:
+        raise ValueError(f"--by-series needs the {KEY} column")
+    files_path = _files_path(args.output)
+    with tempfile.TemporaryDirectory(
+        prefix=".dicom2parquet-", dir=args.output.parent
+    ) as directory:
+        everything = Path(directory, "files.parquet")
+        _, messages = write_batches(batches, columns, everything, args.input)
+        series, files, unnamed = split_by_series(
+            everything, args.output, files_path, columns
+        )
+    if unnamed:
+        messages.append(f"{unnamed} files have no {KEY}; each is a series of its own")
+    _log(f"wrote {series[0]} series, {series[1]} columns to {args.output}")
+    _log(f"wrote {files[0]} files, {files[1]} columns to {files_path}")
+    return messages
 
 
 def _write_mixed(path: Path, mixed: list) -> None:
@@ -159,7 +192,10 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
             _log(f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
         stats.clear()
         _log(f"writing {count} rows")
-        rows, messages = write_batches(resolved(), columns, args.output, args.input)
+        if args.by_series:
+            messages = _write_by_series(args, resolved(), columns)
+        else:
+            rows, messages = write_batches(resolved(), columns, args.output, args.input)
     except (SchemaError, ValueError) as exc:
         _log(f"error: {exc}")
         return 1
@@ -168,5 +204,6 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
 
     if args.write_schema:
         schema.save(columns, args.write_schema)
-    _log(f"wrote {rows} rows, {len(columns)} columns to {args.output}")
+    if not args.by_series:
+        _log(f"wrote {rows} rows, {len(columns)} columns to {args.output}")
     return 0

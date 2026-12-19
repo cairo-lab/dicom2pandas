@@ -18,6 +18,7 @@ uv run dicom2parquet INPUT_DIR -o meta.parquet --parallel   # large file sets
 | `--config FILE` | TOML configuration (see below). |
 | `--write-schema FILE` | Save the schema that was used, as JSON. |
 | `--schema FILE` | Use a saved schema instead of inferring one. |
+| `--by-series` | One row per series instead of per file. See below. |
 | `--parallel` | Use several processes and convert in batches. Default: off. See below. |
 | `--workers N` | Number of processes, with `--parallel` only. Default: CPU count, at most 16. |
 | `--batch-size N` | With `--parallel` only: files converted at a time, and per Parquet row group. Default: 2000. Smaller uses less memory. |
@@ -46,6 +47,36 @@ Both give the same data. With `--parallel` the output can be larger when there a
 The exit code is 0 on success and 1 if there was nothing readable or the data did not fit the schema.
 
 **The outputs carry the same PHI as the source images.** Protect them the same way.
+
+### One row per series
+
+For MRI and CT, where one image series spans many files:
+
+```bash
+uv run dicom2parquet INPUT_DIR -o meta.parquet --by-series
+```
+
+| File | Rows | Columns |
+|---|---|---|
+| `meta.parquet` | One per `SeriesInstanceUID` | `n_files`, `varying_columns`, and every column, holding the value all files of the series share |
+| `meta.files.parquet` | One per file | `SeriesInstanceUID`, `file_name`, and every column that differs within any series |
+
+- Where files of a series differ, or only some have a value, the series table holds null and names the column in
+  `varying_columns`. A null in a column not named there is missing from every file.
+- A column that differs in any series is in the file table for all files.
+- Nothing is lost. To rebuild one row per file:
+
+```python
+series = pd.read_parquet("meta.parquet")
+files = pd.read_parquet("meta.files.parquet")
+shared = series.drop(columns=files.columns.drop("SeriesInstanceUID"), errors="ignore")
+everything = files.merge(shared, on="SeriesInstanceUID")
+```
+
+- Which columns land in the file table depends on the data, so it can differ between runs.
+- A file without a `SeriesInstanceUID` is a series of its own, keyed `missing:<source_dir>/<file_name>`.
+- `--write-schema` saves the per-file schema, which `--schema` accepts with or without `--by-series`.
+- The run needs extra free space beside the output for a temporary per-file table.
 
 ### Configuration
 
