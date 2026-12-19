@@ -39,13 +39,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pyarrow", specifier = ">=26.0.1" },
+    { name = "pyarrow", specifier = ">=16.1" },
     { name = "pydicom", specifier = ">=3.0.2" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pandas", specifier = ">=3.1.2" },
+    { name = "pandas", specifier = ">=2.2.2" },
     { name = "pytest", specifier = ">=9.2.0" },
 ]
 
