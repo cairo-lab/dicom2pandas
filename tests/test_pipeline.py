@@ -1,6 +1,7 @@
 import datetime as dt
 import hashlib
 
+import pandas
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -296,6 +297,14 @@ def test_staging_files_are_removed(source, tmp_path, pinned):
     code, output = run(source, tmp_path, *extra)
     assert code == int(pinned)
     assert not list(tmp_path.glob(".dicom2parquet-*"))
+
+
+def test_output_carries_pandas_dtypes(source, tmp_path):
+    for mode in ([], ["--parallel", "--workers", "1", "--batch-size", "1"]):
+        code, output = run(source, tmp_path, *mode)
+        frame = pandas.read_parquet(output)
+        assert code == 0 and str(frame["Rows"].dtype) == "UInt16"
+        assert str(frame["Modality"].dtype) == "category"
 
 
 def test_value_parsers():

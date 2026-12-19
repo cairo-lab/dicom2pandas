@@ -137,14 +137,56 @@ A tag that is a sequence in some files and not in others stops the run; add it t
 
 ## Reading the output
 
+### In pandas
+
+The file carries pandas metadata, so a plain read restores the types:
+
+```python
+import pandas as pd
+
+df = pd.read_parquet("meta.parquet")
+```
+
+| Stored as | Loads as |
+|---|---|
+| Integers, including columns with nulls | `Int8` … `Int64`, `UInt8` … `UInt64` |
+| Decimals | `Float32`, `Float64` |
+| Text | `string` |
+| Categoricals | `category` |
+| Dates, times, timestamps, binary | `date32[day][pyarrow]` and similar |
+| Lists, sequences, bulk data summaries | `object` |
+
+Do not pass `dtype_backend`: it replaces these types, and categoricals become
+Arrow dictionaries.
+
+To keep lists and sequences typed as well:
+
 ```python
 import pandas as pd
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-# ArrowDtype keeps nullable integers from turning into floats.
-df = pd.read_parquet("meta.parquet", dtype_backend="pyarrow")
+df = pq.read_table("meta.parquet").to_pandas(
+    types_mapper=lambda t: pd.ArrowDtype(t) if pa.types.is_nested(t) else None
+)
+```
+
+Working with list and sequence columns:
+
+```python
+df["ImageType"].explode().value_counts()
+
+# One row per sequence item, keeping the image's index (with the plain read).
+items = df["VOILUTSequence"].explode().dropna()
+voi = pd.DataFrame(items.tolist(), index=items.index)
+```
+
+### In pyarrow
+
+```python
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 # One row per sequence item.
 table = pq.read_table("meta.parquet", columns=["source_path", "SourceImageSequence"])
@@ -155,7 +197,7 @@ items = pa.table({
 }).flatten()
 ```
 
-pandas is not a dependency of this project.
+pandas is needed only to run the tests, not to convert.
 
 ## Limits
 

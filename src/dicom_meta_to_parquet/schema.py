@@ -36,8 +36,51 @@ def arrow_type(spec) -> pa.DataType:
     return pa.struct([(name, arrow_type(child)) for name, child in fields.items()])
 
 
+# The pandas dtype to declare for each type name.
+PANDAS_DTYPES = {
+    **{name: name.replace("uint", "UInt").replace("int", "Int") for name in INT_RANGES},
+    "float32": "Float32",
+    "float64": "Float64",
+    "string": "string",
+    "category": "int32",  # the dtype of the codes; pandas_type says categorical
+    "binary": "binary[pyarrow]",
+    "date32": "date32[day][pyarrow]",
+    "time64": "time64[us][pyarrow]",
+    "timestamp": "timestamp[us][pyarrow]",
+}
+
+
+def _pandas_column(name: str, spec) -> dict:
+    # Nested columns stay "object": pandas cannot parse the names of nested Arrow
+    # types, and declaring one makes the whole file fail to load.
+    dtype = PANDAS_DTYPES.get(spec, "object") if isinstance(spec, str) else "object"
+    categorical = spec == "category"
+    return {
+        "name": name,
+        "field_name": name,
+        "pandas_type": "categorical" if categorical else "object",
+        "numpy_type": dtype,
+        "metadata": {"num_categories": 0, "ordered": False} if categorical else None,
+    }
+
+
+def pandas_metadata(columns: dict) -> bytes:
+    """What pandas reads from a Parquet file to restore extension dtypes."""
+    return json.dumps(
+        {
+            "index_columns": [],
+            "column_indexes": [],
+            "columns": [_pandas_column(n, s) for n, s in columns.items()],
+            "pandas_version": "2.0.0",
+        }
+    ).encode()
+
+
 def arrow_schema(columns: dict) -> pa.Schema:
-    return pa.schema([(name, arrow_type(spec)) for name, spec in columns.items()])
+    return pa.schema(
+        [(name, arrow_type(spec)) for name, spec in columns.items()],
+        metadata={b"pandas": pandas_metadata(columns)},
+    )
 
 
 def validate(spec, where: str) -> None:
