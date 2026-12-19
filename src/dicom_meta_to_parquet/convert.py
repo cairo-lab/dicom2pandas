@@ -90,36 +90,52 @@ class _Converter:
         return result
 
 
-def build_table(results: list[FileResult], columns: dict) -> tuple[pa.Table, list[str]]:
-    """Return the table and warnings about values that were not kept as written."""
-    converter = _Converter()
-    data_columns = {n: s for n, s in columns.items() if n not in PROVENANCE}
-    rows = []
-    for result in results:
-        row = converter.record(result.record, data_columns)
-        row["source_path"] = result.path
-        row["file_size"] = result.size
-        rows.append(row)
-    if converter.problems:
-        lines = [
-            f"  {path}: {reason} ({count} times)"
-            for (path, reason), count in sorted(converter.problems.items())
+    def messages(self) -> list[str]:
+        """Warnings about values that were not kept as written."""
+        return [
+            f"{name}: {count} unparseable values stored as null"
+            for name, count in sorted(self.unparsed.items())
+        ] + [
+            f"{name}: {count} small values stored as length and hash, like the large ones"
+            for name, count in sorted(self.hashed.items())
         ]
-        raise SchemaError("data does not fit the schema:\n" + "\n".join(lines))
+
+    def table(self, results: list[FileResult], columns: dict, schema: pa.Schema) -> pa.Table:
+        data_columns = {n: s for n, s in columns.items() if n not in PROVENANCE}
+        rows = []
+        for result in results:
+            row = self.record(result.record, data_columns)
+            row["source_path"] = result.path
+            row["file_size"] = result.size
+            rows.append(row)
+        arrays = [pa.array([row.get(f.name) for row in rows], type=f.type) for f in schema]
+        return pa.Table.from_arrays(arrays, schema=schema)
+
+
+def write_batches(batches, columns: dict, path: Path) -> tuple[int, list[str]]:
+    """Write one row group per batch of results. Returns row count and warnings.
+
+    Output goes to a temporary file, so a failed run leaves no partial output.
+    """
+    converter = _Converter()
     schema = arrow_schema(columns)
-    arrays = [pa.array([row.get(f.name) for row in rows], type=f.type) for f in schema]
-    messages = [
-        f"{name}: {count} unparseable values stored as null"
-        for name, count in sorted(converter.unparsed.items())
-    ] + [
-        f"{name}: {count} small values stored as length and hash, like the large ones"
-        for name, count in sorted(converter.hashed.items())
-    ]
-    return pa.Table.from_arrays(arrays, schema=schema), messages
-
-
-def write_table(table: pa.Table, path: Path) -> None:
-    """Write via a temporary file so a failed run leaves no partial output."""
     temporary = path.with_name(path.name + ".tmp")
-    pq.write_table(table, temporary, compression="zstd")
-    os.replace(temporary, path)
+    rows = 0
+    try:
+        with pq.ParquetWriter(temporary, schema, compression="zstd") as writer:
+            for results in batches:
+                table = converter.table(results, columns, schema)
+                # After a problem, keep going only to report all of them.
+                if not converter.problems:
+                    writer.write_table(table)
+                    rows += table.num_rows
+        if converter.problems:
+            lines = [
+                f"  {name}: {reason} ({count} times)"
+                for (name, reason), count in sorted(converter.problems.items())
+            ]
+            raise SchemaError("data does not fit the schema:\n" + "\n".join(lines))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return rows, converter.messages()

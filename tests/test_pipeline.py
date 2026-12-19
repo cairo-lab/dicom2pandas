@@ -258,6 +258,22 @@ def test_private_blocks_never_overwrite_each_other(tmp_path):
     assert row["tag_00311101"] == "no creator 2"
 
 
+def test_batch_size_does_not_change_the_result(source, tmp_path):
+    # The UN value and the file that says what it is land in different batches.
+    creator = (0x00290010, "LO", "ACME")
+    write(source / "d", elements=[creator, (0x00291002, "UN", b"\x09\x00")])
+    write(source / "e", elements=[creator, (0x00291002, "US", 7)])
+    code, output = run(source, tmp_path, "--batch-size", "1000")
+    whole = pq.read_table(output)
+    assert code == 0
+    code, output = run(source, tmp_path, "--batch-size", "1")
+    batched = pq.read_table(output)
+    assert code == 0 and pq.ParquetFile(output).num_row_groups == batched.num_rows == 5
+    assert batched.schema.equals(whole.schema)
+    assert batched.to_pylist() == whole.to_pylist()
+    assert read(output)[1]["d"]["tag_0029xx02_ACME"] == 9
+
+
 def test_value_parsers():
     assert parse_time("24") is None
     assert parse_datetime("20070626102154+0200") == dt.datetime(2007, 6, 26, 8, 21, 54)

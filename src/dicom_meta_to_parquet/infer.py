@@ -1,9 +1,10 @@
 """Choose a type for every column from the DICOM dictionary and the data."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .config import Config
-from .read import BINARY_VRS
+from .read import BINARY_VRS, Field, resolve_field
 from .values import INT_RANGES, fits_float32, to_int, to_number
 
 INT_VRS = {"US", "SS", "UL", "SL", "IS", "SV", "UV"}
@@ -56,38 +57,96 @@ RENDERING = {
 
 @dataclass
 class Stats:
+    """A running summary of one column. It does not keep the values."""
+
     tag: int = 0
     keyword: str = ""
     dict_vr: str = ""
     dict_vm: str = ""
     vrs: set = field(default_factory=set)
-    values: list = field(default_factory=list)
+    vr_counts: Counter = field(default_factory=Counter)  # known VRs only
+    unknown: Counter = field(default_factory=Counter)  # raw VR UN values
+    count: int = 0  # non-null values
+    unique: set = field(default_factory=set)  # hashes of distinct values
+    numeric: bool = True  # every value of a numeric VR parses
+    integral: bool = True
+    low: int | None = None
+    high: int | None = None
+    float32: bool = True  # every value of a numeric VR survives float32
+    all_bytes: bool = True
     max_vm: int = 0
     bulk: bool = False
     sequence: bool = False
     plain: bool = False  # seen with a non-sequence value
     children: dict = field(default_factory=dict)
 
+    def add(self, f: Field, times: int = 1) -> None:
+        """Include one non-sequence field."""
+        self.vrs.add(f.vr)
+        self.plain = True
+        if f.bulk:
+            self.bulk = True
+            return
+        self.max_vm = max(self.max_vm, len(f.value))
+        for value in f.value:
+            if value is None:
+                continue
+            self.count += times
+            self.unique.add(hash(str(value)))
+            self.all_bytes = self.all_bytes and isinstance(value, bytes)
+            if f.vr in NUMBER_VRS:
+                self._add_number(value)
+
+    def _add_number(self, value) -> None:
+        if to_number(value) is None:
+            self.numeric = False
+            return
+        self.float32 = self.float32 and fits_float32(value)
+        integer = to_int(value)
+        if integer is None:
+            self.integral = False
+        else:
+            self.low = integer if self.low is None else min(self.low, integer)
+            self.high = integer if self.high is None else max(self.high, integer)
+
 
 def collect(records, stats: dict | None = None) -> dict:
-    """Merge per-column statistics, recursing into sequences."""
+    """Add records to per-column statistics, recursing into sequences."""
     stats = {} if stats is None else stats
     for record in records:
         for name, f in record.items():
             s = stats.get(name)
             if s is None:
                 s = stats[name] = Stats(f.tag, f.keyword, f.dict_vr, f.dict_vm)
-            s.vrs.add(f.vr)
             if f.vr == "SQ":
+                s.vrs.add(f.vr)
                 s.sequence = True
                 collect(f.value, s.children)
-            elif f.bulk:
-                s.bulk = s.plain = True
-            else:
+            elif f.vr == "UN" and not f.bulk:
+                # Typed by finish(), once every file has been seen.
                 s.plain = True
-                s.max_vm = max(s.max_vm, len(f.value))
-                s.values.extend(v for v in f.value if v is not None)
+                s.unknown[b"".join(f.value)] += 1
+            else:
+                if f.vr != "UN":
+                    s.vr_counts[f.vr] += 1
+                s.add(f)
     return stats
+
+
+def finish(stats: dict, path: tuple = ()) -> dict:
+    """Type the VR UN values. Returns the VR to use for each column path."""
+    known = {}
+    for name, s in stats.items():
+        here = (*path, name)
+        vr = s.vr_counts.most_common(1)[0][0] if s.vr_counts else None
+        if vr:
+            known[here] = vr
+        for data, times in s.unknown.items():
+            raw = Field(s.tag, "UN", s.keyword, s.dict_vr, s.dict_vm, [data] if data else [])
+            s.add(resolve_field(raw, vr), times)
+        s.unknown.clear()
+        known |= finish(s.children, here)
+    return known
 
 
 def is_rendering(keyword: str, extra) -> bool:
@@ -113,7 +172,7 @@ def _narrowest_int(low: int, high: int, unsigned: bool) -> str | None:
 
 def _number_type(s: Stats, config: Config) -> str | None:
     """Numeric type for a column, or None if some value is not numeric."""
-    if any(to_number(v) is None for v in s.values):
+    if not s.numeric:
         return None
     vrs = s.vrs
     if "UV" in vrs:
@@ -130,17 +189,15 @@ def _number_type(s: Stats, config: Config) -> str | None:
             return "float64"
         return "int32" if vrs <= {"US", "SS"} else "int64"
 
-    if not s.values:
+    if not s.count:
         return VR_DOMAIN[sorted(vrs)[0]]
     if vrs & {"FL", "FD"}:
-        return "float32" if all(map(fits_float32, s.values)) else "float64"
-    integers = [to_int(v) for v in s.values]
-    if all(i is not None for i in integers):
-        name = _narrowest_int(min(integers), max(integers), vrs <= {"US", "UL"})
-        return name or "float64"
+        return "float32" if s.float32 else "float64"
+    if s.integral:
+        return _narrowest_int(s.low, s.high, vrs <= {"US", "UL"}) or "float64"
     if vrs & INT_VRS - {"IS"}:
         return "float64"
-    return "float32" if all(map(fits_float32, s.values)) else "float64"
+    return "float32" if s.float32 else "float64"
 
 
 def _scalar_type(s: Stats, config: Config) -> str:
@@ -150,12 +207,11 @@ def _scalar_type(s: Stats, config: Config) -> str:
             return name
     elif len(s.vrs) == 1 and next(iter(s.vrs)) in TIME_VRS:
         return TIME_VRS[next(iter(s.vrs))]
-    if s.values and all(isinstance(v, bytes) for v in s.values):
+    if s.count and s.all_bytes:
         return "binary"
-    if not s.values or s.vrs <= FREE_TEXT_VRS:
+    if not s.count or s.vrs <= FREE_TEXT_VRS:
         return "string"
-    unique = len({str(v) for v in s.values})
-    return "category" if unique / len(s.values) <= config.categorical_ratio else "string"
+    return "category" if len(s.unique) / s.count <= config.categorical_ratio else "string"
 
 
 def _is_list(s: Stats) -> bool:

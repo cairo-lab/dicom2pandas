@@ -45,28 +45,35 @@ def _sensitive(record: dict, prefix: str, found: set) -> None:
             found.add(prefix + name)
 
 
-def warnings_for(records: list[dict]) -> list[str]:
-    fields, uids = Counter(), Counter()
-    burned = 0
-    for record in records:
+class Report:
+    """Collects warnings one record at a time."""
+
+    def __init__(self):
+        self.fields, self.uids = Counter(), Counter()
+        self.burned = 0
+
+    def add(self, record: dict) -> None:
         found = set()
         _sensitive(record, "", found)
-        fields.update(found)
+        self.fields.update(found)
         if (f := record.get("SOPInstanceUID")) and f.value:
-            uids[f.value[0]] += 1
+            self.uids[f.value[0]] += 1
         if (f := record.get("BurnedInAnnotation")) and f.value == ["YES"]:
-            burned += 1
+            self.burned += 1
 
-    messages = [
-        f"possible PHI in {name} ({count} files); add to `deny` to drop it"
-        for name, count in sorted(fields.items())
-    ]
-    if burned:
-        messages.append(f"{burned} files have BurnedInAnnotation=YES (text in the pixels)")
-    shared = [count for count in uids.values() if count > 1]
-    if shared:
-        messages.append(
-            f"duplicate SOPInstanceUID: {sum(shared)} files share {len(shared)} "
-            "UIDs; all rows are kept"
-        )
-    return messages
+    def messages(self) -> list[str]:
+        messages = [
+            f"possible PHI in {name} ({count} files); add to `deny` to drop it"
+            for name, count in sorted(self.fields.items())
+        ]
+        if self.burned:
+            messages.append(
+                f"{self.burned} files have BurnedInAnnotation=YES (text in the pixels)"
+            )
+        shared = [count for count in self.uids.values() if count > 1]
+        if shared:
+            messages.append(
+                f"duplicate SOPInstanceUID: {sum(shared)} files share {len(shared)} "
+                "UIDs; all rows are kept"
+            )
+        return messages

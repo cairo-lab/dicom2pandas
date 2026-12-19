@@ -18,6 +18,7 @@ uv run dicom2parquet INPUT_DIR -o meta.parquet
 | `--write-schema FILE` | Save the schema that was used, as JSON. |
 | `--schema FILE` | Use a saved schema instead of inferring one. |
 | `--workers N` | Reader processes. Default: CPU count, at most 16. |
+| `--batch-size N` | Files converted at a time, and per Parquet row group. Default: 2000. Smaller uses less memory. |
 
 ### Outputs
 
@@ -146,7 +147,8 @@ pandas is not a dependency of this project.
 - **The Parquet file alone cannot fully render** images that use LUTs or overlays. Re-read the file named in `source_path` and check it against the stored `sha256`.
 - Text inside pixels (`BurnedInAnnotation`) is not detected or removed.
 - The PHI warnings are a prompt to review, not de-identification. Dates and UIDs are not flagged.
-- All headers are held in memory. This suits tens of thousands of files.
+- Every file is read twice: once to choose the types, once to write. Files must not change during a run.
+- About two batches of headers are in memory at once. What still grows with the number of files is small: file paths, `SOPInstanceUID`s, and the distinct values of each column.
 
 ## Tests
 

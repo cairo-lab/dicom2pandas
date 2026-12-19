@@ -9,8 +9,7 @@ import os
 import re
 import struct
 import warnings
-from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -235,56 +234,40 @@ def _decode(data: bytes, vr: str) -> list | None:
     return [p or None for p in parts]
 
 
-def resolve_unknown_vr(records: list[dict]) -> None:
-    """Give VR UN fields the type the same attribute has in other records.
+def resolve_field(f: Field, vr: str | None) -> Field:
+    """Give a VR UN field the type ``vr``, which other files use for it.
 
-    Some software drops the VR of private tags when it rewrites a file. Fields
-    that stay unknown and are large are reduced to length and hash.
+    Fields that stay unknown and are large are reduced to length and hash.
     """
-    known = {}
-
-    def scan(record, path):
-        for name, f in record.items():
-            if f.vr == "SQ":
-                for item in f.value:
-                    scan(item, (*path, name))
-            elif f.vr != "UN":
-                known.setdefault((*path, name), Counter())[f.vr] += 1
-
-    def resolve(f: Field, vrs: Counter | None) -> Field:
-        if f.bulk:
-            return f
-        data = b"".join(f.value)
-        if vrs:
-            vr = vrs.most_common(1)[0][0]
-            values = _decode(data, vr) if data else []
-            if values is not None:
-                large = (
-                    len(data) > MAX_INLINE_BYTES
-                    if vr in BINARY_VRS
-                    else len(values) > MAX_INLINE_VALUES
-                )
-                if large:
-                    return f._replace(vr=vr, value=bulk_summary(data), bulk=True)
-                if all(v is None for v in values):
-                    values = []
-                return f._replace(vr=vr, value=values)
-        if len(data) > MAX_INLINE_BYTES:
-            return f._replace(value=bulk_summary(data), bulk=True)
+    if f.bulk:
         return f
+    data = b"".join(f.value)
+    if vr:
+        values = _decode(data, vr) if data else []
+        if values is not None:
+            large = (
+                len(data) > MAX_INLINE_BYTES
+                if vr in BINARY_VRS
+                else len(values) > MAX_INLINE_VALUES
+            )
+            if large:
+                return f._replace(vr=vr, value=bulk_summary(data), bulk=True)
+            if all(v is None for v in values):
+                values = []
+            return f._replace(vr=vr, value=values)
+    if len(data) > MAX_INLINE_BYTES:
+        return f._replace(value=bulk_summary(data), bulk=True)
+    return f
 
-    def apply(record, path):
-        for name, f in record.items():
-            if f.vr == "SQ":
-                for item in f.value:
-                    apply(item, (*path, name))
-            elif f.vr == "UN":
-                record[name] = resolve(f, known.get((*path, name)))
 
-    for record in records:
-        scan(record, ())
-    for record in records:
-        apply(record, ())
+def resolve_record(record: dict, known: dict, path: tuple = ()) -> None:
+    """Resolve every VR UN field, in place. ``known`` maps column paths to VRs."""
+    for name, f in record.items():
+        if f.vr == "SQ":
+            for item in f.value:
+                resolve_record(item, known, (*path, name))
+        elif f.vr == "UN":
+            record[name] = resolve_field(f, known.get((*path, name)))
 
 
 def read_file(path: Path, root: Path, deny: frozenset[str]) -> FileResult:
@@ -315,12 +298,20 @@ def find_files(root: Path, exclude=()) -> list[Path]:
     return sorted(found)
 
 
-def read_all(files, root: Path, deny=frozenset(), workers: int = 1) -> list[FileResult]:
+def read_batches(
+    files, root: Path, deny=frozenset(), pool: Executor | None = None, batch_size=2000
+):
+    """Yield lists of results in file order, holding about two batches at once."""
     read = partial(read_file, root=root, deny=normalize_deny(deny))
-    if workers <= 1:
-        results = [read(f) for f in files]
-    else:
-        with ProcessPoolExecutor(workers) as pool:
-            results = list(pool.map(read, files, chunksize=8))
-    resolve_unknown_vr([r.record for r in results if r.record is not None])
-    return results
+
+    def submit(start):
+        chunk = files[start : start + batch_size]
+        return pool.map(read, chunk, chunksize=8) if pool else map(read, chunk)
+
+    pending = None
+    for start in range(0, len(files), batch_size):
+        current = pending or submit(start)
+        following = start + batch_size
+        # Read one batch ahead so the workers do not wait for the consumer.
+        pending = submit(following) if following < len(files) else None
+        yield list(current)
