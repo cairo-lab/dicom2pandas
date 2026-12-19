@@ -307,6 +307,17 @@ def test_output_carries_pandas_dtypes(source, tmp_path):
         assert str(frame["Modality"].dtype) == "category"
 
 
+def test_markers_are_uint8(tmp_path):
+    root = tmp_path / "in"
+    root.mkdir()
+    write(root / "a", HighBit=11, PixelRepresentation=0, PlanarConfiguration=0, BitsStored=12)
+    code, output = run(root, tmp_path)
+    frame = pandas.read_parquet(output)
+    assert code == 0 and str(frame["BitsStored"].dtype) == "UInt16"
+    for name, value in (("HighBit", 11), ("PixelRepresentation", 0), ("PlanarConfiguration", 0)):
+        assert str(frame[name].dtype) == "UInt8" and frame[name].iloc[0] == value
+
+
 def test_value_parsers():
     assert parse_time("24") is None
     assert parse_datetime("20070626102154+0200") == dt.datetime(2007, 6, 26, 8, 21, 54)

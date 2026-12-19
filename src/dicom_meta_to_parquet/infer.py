@@ -24,16 +24,16 @@ VR_DOMAIN = {
     "FL": "float32",
     "FD": "float64",
 }
+# Numbers that only label a variant and are never used in arithmetic. Their
+# values are tiny, so they get a fixed type smaller than their VR (US).
+MARKERS = {"HighBit", "PixelRepresentation", "PlanarConfiguration"}
 RENDERING = {
     "Rows",
     "Columns",
     "SamplesPerPixel",
-    "PlanarConfiguration",
     "NumberOfFrames",
     "BitsAllocated",
     "BitsStored",
-    "HighBit",
-    "PixelRepresentation",
     "PixelSpacing",
     "ImagerPixelSpacing",
     "PixelAspectRatio",
@@ -241,6 +241,6 @@ def infer(stats: dict, config: Config, prefix: str = "") -> dict:
             columns[name] = "bulk"
             continue
         else:
-            spec = _scalar_type(s, config)
+            spec = "uint8" if s.keyword in MARKERS else _scalar_type(s, config)
         columns[name] = {"list": spec} if _is_list(s) else spec
     return columns

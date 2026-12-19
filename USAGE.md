@@ -97,9 +97,11 @@ a name, `{"list": type}` or `{"struct": {name: type}}`.
 Applied to each column, including fields inside sequences. The first rule that matches wins.
 
 1. **Override** from the config.
+   Without one, `HighBit`, `PixelRepresentation` and `PlanarConfiguration` are always
+   `uint8`.
 2. **Bulk data** (binary over 64 bytes, LUT, overlay and curve data, or more than 256 values): `struct<length, sha256>`. `length` is in bytes. The data itself is not stored.
 3. **Rendering fields** with numeric values: sized from the range of the DICOM value representation (VR), not the observed values. Decimal strings become `float64`; fields that may be US or SS become `int32`.
-   These are `Rows`, `Columns`, `SamplesPerPixel`, `PlanarConfiguration`, `NumberOfFrames`, `BitsAllocated`, `BitsStored`, `HighBit`, `PixelRepresentation`, `PixelSpacing`, `ImagerPixelSpacing`, `PixelAspectRatio`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `RescaleIntercept`, `RescaleSlope`, `WindowCenter`, `WindowWidth`, `PixelIntensityRelationshipSign`, `LUTDescriptor`, overlay geometry, `FieldOfView*` and shutters.
+   These are `Rows`, `Columns`, `SamplesPerPixel`, `NumberOfFrames`, `BitsAllocated`, `BitsStored`, `PixelSpacing`, `ImagerPixelSpacing`, `PixelAspectRatio`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `RescaleIntercept`, `RescaleSlope`, `WindowCenter`, `WindowWidth`, `PixelIntensityRelationshipSign`, `LUTDescriptor`, overlay geometry, `FieldOfView*` and shutters.
 4. **Dates and times** (DA, TM, DT): `date32`, `time64[us]`, `timestamp[us]`. A UTC offset is applied; values without one are kept as written. Unparseable values become null and are counted.
 5. **Other numbers**: the narrowest type that holds the observed values.
 6. **Text** (including UIDs and identifiers, which are never turned into numbers): `category` (Arrow dictionary) if unique / non-null is at most `categorical_ratio`, else `string`. Person names and free text (PN, LT, ST, UT) stay `string`.
