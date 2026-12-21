@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dicom_meta_to_parquet.schema import PANDAS_DTYPES, SCALARS, arrow_schema
+from dicom2pandas.schema import PANDAS_DTYPES, SCALARS, arrow_schema
 
 SAMPLES = {
     **{name: 1 for name in PANDAS_DTYPES if "int" in name},

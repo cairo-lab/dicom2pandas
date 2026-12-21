@@ -11,8 +11,8 @@ from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
-from dicom_meta_to_parquet.cli import main
-from dicom_meta_to_parquet.values import fits_float32, parse_datetime, parse_time
+from dicom2pandas.cli import main
+from dicom2pandas.values import fits_float32, parse_datetime, parse_time
 
 
 def item(**attributes):
@@ -302,7 +302,7 @@ def test_staging_files_are_removed(source, tmp_path, pinned):
         extra += ["--schema", str(schema)]
     code, output = run(source, tmp_path, *extra)
     assert code == int(pinned)
-    assert not list(tmp_path.glob(".dicom2parquet-*"))
+    assert not list(tmp_path.glob(".dicom2pandas-*"))
 
 
 def test_output_carries_pandas_dtypes(source, tmp_path):

@@ -1,4 +1,4 @@
-# dicom2parquet: usage and conversion logic
+# dicom2pandas: usage and conversion logic
 
 Converts the header metadata of a directory of DICOM files into one Parquet file,
 with one row per image. Pixel data is never read.
@@ -7,8 +7,8 @@ with one row per image. Pixel data is never read.
 
 ```bash
 uv sync
-uv run dicom2parquet INPUT_DIR -o meta.parquet              # in memory, one process
-uv run dicom2parquet INPUT_DIR -o meta.parquet --parallel   # large file sets
+uv run dicom2pandas INPUT_DIR -o meta.parquet              # in memory, one process
+uv run dicom2pandas INPUT_DIR -o meta.parquet --parallel   # large file sets
 ```
 
 | Option | Meaning |
@@ -32,7 +32,7 @@ uv run dicom2parquet INPUT_DIR -o meta.parquet --parallel   # large file sets
 | Headers are held | In memory (about 5 GB for 36,000 MRI headers) | On disk, about two batches in memory |
 | Parquet row groups | One | One per batch |
 
-With `--parallel`, each batch is staged, exactly as read, in a temporary `.dicom2parquet-*` directory beside the output. Types are chosen once every file has been seen, and the batches are then converted. The directory is readable only by you and is removed when the run ends. **It holds the same PHI as the images**, so delete it by hand if a run is killed. It needs free space beside the output.
+With `--parallel`, each batch is staged, exactly as read, in a temporary `.dicom2pandas-*` directory beside the output. Types are chosen once every file has been seen, and the batches are then converted. The directory is readable only by you and is removed when the run ends. **It holds the same PHI as the images**, so delete it by hand if a run is killed. It needs free space beside the output.
 
 Both give the same data. With `--parallel` the output can be larger when there are many columns, because each row group repeats their bookkeeping.
 
@@ -53,7 +53,7 @@ The exit code is 0 on success and 1 if there was nothing readable or the data di
 For MRI and CT, where one image series spans many files:
 
 ```bash
-uv run dicom2parquet INPUT_DIR -o meta.parquet --by-series
+uv run dicom2pandas INPUT_DIR -o meta.parquet --by-series
 ```
 
 | File | Rows | Columns |
@@ -106,8 +106,8 @@ Type names: `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64`
 Inferred types depend on the data, so two batches can differ. Infer once, then pin:
 
 ```bash
-uv run dicom2parquet batch1 -o batch1.parquet --write-schema schema.json
-uv run dicom2parquet batch2 -o batch2.parquet --schema schema.json
+uv run dicom2pandas batch1 -o batch1.parquet --write-schema schema.json
+uv run dicom2pandas batch2 -o batch2.parquet --schema schema.json
 ```
 
 With `--schema`, a new tag or a value that does not fit its type stops the run and

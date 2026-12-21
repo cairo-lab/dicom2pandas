@@ -1,5 +1,5 @@
 [project]
-name = "dicom-meta-to-parquet"
+name = "dicom2pandas"
 version = "0.1.0"
 description = "Convert DICOM header metadata to Parquet"
 readme = "README.md"
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-dicom2parquet = "dicom_meta_to_parquet.cli:main"
+dicom2pandas = "dicom2pandas.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.31,<0.12.0"]

@@ -10,7 +10,7 @@ wheels/
 .venv
 
 # Outputs carry the same PHI as the source images
-.dicom2parquet-*/
+.dicom2pandas-*/
 *.parquet
 *.parquet.tmp
 *.errors.csv

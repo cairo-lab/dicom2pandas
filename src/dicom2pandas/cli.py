@@ -27,7 +27,7 @@ def _log(message: str) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        prog="dicom2parquet", description="Convert DICOM header metadata to Parquet."
+        prog="dicom2pandas", description="Convert DICOM header metadata to Parquet."
     )
     parser.add_argument("input", type=Path, help="directory of DICOM files (recursive)")
     parser.add_argument("-o", "--output", type=Path, required=True)
@@ -86,7 +86,7 @@ def main(argv=None) -> int:
     # Beside the output, since it holds the same PHI and may need much space.
     # The directory is readable only by this user and is removed afterwards.
     with tempfile.TemporaryDirectory(
-        prefix=".dicom2parquet-", dir=args.output.parent
+        prefix=".dicom2pandas-", dir=args.output.parent
     ) as directory:
         pool = ProcessPoolExecutor(workers)
         try:
@@ -107,7 +107,7 @@ def _write_by_series(args, batches, columns: dict) -> list[str]:
         raise ValueError(f"--by-series needs the {KEY} column")
     files_path = _files_path(args.output)
     with tempfile.TemporaryDirectory(
-        prefix=".dicom2parquet-", dir=args.output.parent
+        prefix=".dicom2pandas-", dir=args.output.parent
     ) as directory:
         everything = Path(directory, "files.parquet")
         _, messages = write_batches(batches, columns, everything, args.input)

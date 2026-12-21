@@ -5,7 +5,7 @@ import pyarrow.parquet as pq
 import pytest
 from pydicom.sequence import Sequence
 
-from dicom_meta_to_parquet.cli import main
+from dicom2pandas.cli import main
 
 from test_pipeline import item, write
 
@@ -70,7 +70,7 @@ def test_split_loses_nothing(source, tmp_path, mode, capsys):
     assert series["1.2"]["varying_columns"] == [] and series["1.2"]["n_files"] == 1
     assert sum(key.startswith("missing:") for key in series) == 1
     assert "1 files have no SeriesInstanceUID" in capsys.readouterr().err
-    assert not list(tmp_path.glob(".dicom2parquet-*"))
+    assert not list(tmp_path.glob(".dicom2pandas-*"))
 
 
 def test_loads_and_joins_in_pandas(source, tmp_path):
