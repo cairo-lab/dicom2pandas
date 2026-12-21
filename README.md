@@ -10,6 +10,10 @@ to examine the metadata for inconsistencies. Even in an age of LLM-based
 programming, using this script saves you tokens by gathering the relevant
 information in one place.
 
+DICOM metadata is messy. It is not just a set of element names and values. Elements can be lists or sequences that have child lists and sequences. This script eliminates the parsing and typing decisions to get the data into pandas.
+
+The output is Apache Parquet because it is a stable format good for long-term storage. Pickle files are great if you expect to only re-read a file the next day, but not meant for much more. The project isn't dicom2parquet because the way the data is saved in Parquet specifying pandas data types.
+
 ### Warning
 
 > **Privacy:** the output copies the headers, including names, IDs and free text.
