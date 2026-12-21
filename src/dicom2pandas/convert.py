@@ -13,7 +13,16 @@ import pyarrow.parquet as pq
 
 from .read import FileResult, bulk_summary
 from .schema import PROVENANCE, arrow_schema
-from .values import INT_RANGES, fits_float32, parse_date, parse_datetime, parse_time, to_int, to_number
+from .values import (
+    INT_RANGES,
+    fits_float32,
+    parse_bool,
+    parse_date,
+    parse_datetime,
+    parse_time,
+    to_int,
+    to_number,
+)
 
 PARSERS = {"date32": parse_date, "time64": parse_time, "timestamp": parse_datetime}
 
@@ -78,7 +87,9 @@ class _Converter:
         result = None
         if kind in ("string", "category"):
             return value.decode("latin-1") if isinstance(value, bytes) else str(value)
-        if kind == "binary":
+        if kind == "bool":
+            result = parse_bool(value)
+        elif kind == "binary":
             result = value if isinstance(value, bytes) else None
         elif kind in PARSERS:
             result = PARSERS[kind](str(value))

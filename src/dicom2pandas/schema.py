@@ -20,6 +20,7 @@ SCALARS = {
     "float64": pa.float64(),
     "string": pa.string(),
     "category": pa.dictionary(pa.int32(), pa.string()),
+    "bool": pa.bool_(),
     "binary": pa.binary(),
     "date32": pa.date32(),
     "time64": pa.time64("us"),
@@ -47,6 +48,7 @@ PANDAS_DTYPES = {
     "float64": "Float64",
     "string": "string",
     "category": "int32",  # the dtype of the codes; pandas_type says categorical
+    "bool": "boolean",
     "binary": "binary[pyarrow]",
     "date32": "date32[day][pyarrow]",
     "time64": "time64[us][pyarrow]",

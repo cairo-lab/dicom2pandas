@@ -135,11 +135,17 @@ categorical_ratio = 0.5
 # Forced types. Keys: keyword, column name, or dotted path inside a sequence.
 [types]
 SeriesNumber = "category"
+BurnedInAnnotation = "bool"
 "RequestAttributesSequence.RequestedProcedureID" = "string"
 ```
 
 Type names: `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64`
-`float32` `float64` `string` `category` `binary` `date32` `time64` `timestamp`.
+`float32` `float64` `bool` `string` `category` `binary` `date32` `time64` `timestamp`.
+
+`bool` is for flags such as `BurnedInAnnotation`. DICOM has no boolean type, so a column is
+only a boolean if you say so. Values `YES`/`NO`, `Y`/`N`, `TRUE`/`FALSE`, `T`/`F` and `1`/`0`
+are accepted in any case. Empty values are null. Any other value stops the run and names
+the column. It loads in pandas as `boolean`, which allows missing values.
 
 `source_dir`, `file_name` and `file_size` cannot be denied.
 

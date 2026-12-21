@@ -17,6 +17,7 @@ SAMPLES = {
     **{name: 1 for name in PANDAS_DTYPES if "int" in name},
     "float32": 1.5,
     "float64": 1.5,
+    "bool": True,
     "string": "x",
     "category": "x",
     "binary": b"x",

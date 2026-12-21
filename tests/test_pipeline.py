@@ -17,7 +17,7 @@ from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
 from dicom2pandas import __version__
 from dicom2pandas.cli import main
-from dicom2pandas.values import fits_float32, parse_datetime, parse_time
+from dicom2pandas.values import fits_float32, parse_bool, parse_datetime, parse_time
 
 
 def item(**attributes):
@@ -499,7 +499,40 @@ def test_grow_schema_needs_a_schema(source, tmp_path, capsys):
     assert "--grow-schema needs --schema" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("compact", [[], ["--compact"]])
+def test_boolean_columns(tmp_path, capsys, compact):
+    root = tmp_path / "in"
+    root.mkdir()
+    private = [(0x00290010, "LO", "ACME")]
+    for name, flag, number in (("a", "YES", 1), ("b", "no", 0), ("c", "Y", 1), ("d", "", 0)):
+        write(root / name, BurnedInAnnotation=flag, elements=[*private, (0x00291001, "US", number)])
+    config = '[types]\nBurnedInAnnotation = "bool"\ntag_0029xx01_ACME = "bool"\n'
+    code, output = run(root, tmp_path, *compact, config=config)
+    assert code == 0
+    table = pq.read_table(output)
+    assert table.schema.field("BurnedInAnnotation").type == pa.bool_()
+    assert table["BurnedInAnnotation"].to_pylist() == [True, False, True, None]
+    assert table["tag_0029xx01_ACME"].to_pylist() == [True, False, True, False]
+    frame = pandas.read_parquet(output)
+    assert str(frame["BurnedInAnnotation"].dtype) == "boolean"
+    assert frame["BurnedInAnnotation"].isna().tolist() == [False, False, False, True]
+
+
+def test_a_value_that_is_not_a_boolean_stops_the_run(tmp_path, capsys):
+    root = tmp_path / "in"
+    root.mkdir()
+    write(root / "a", BurnedInAnnotation="MAYBE")
+    code, output = run(root, tmp_path, config='[types]\nBurnedInAnnotation = "bool"\n')
+    log = capsys.readouterr().err
+    assert code == 1 and not output.exists()
+    assert "BurnedInAnnotation: value does not fit bool" in log and "MAYBE" not in log
+
+
 def test_value_parsers():
     assert parse_time("24") is None
     assert parse_datetime("20070626102154+0200") == dt.datetime(2007, 6, 26, 8, 21, 54)
+    assert [parse_bool(v) for v in ("YES", " n ", "True", "f", 1, 0.0, "1", "0")] == [
+        True, False, True, False, True, False, True, False,
+    ]
+    assert [parse_bool(v) for v in ("MAYBE", "", 2, b"1", "1.0")] == [None] * 5
     assert fits_float32("0.189") and not fits_float32("123456.789012")

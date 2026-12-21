@@ -32,6 +32,22 @@ def to_number(value) -> int | Decimal | float | None:
     return number if number.is_finite() else float(number)
 
 
+TRUE_WORDS = {"YES", "Y", "TRUE", "T", "1"}
+FALSE_WORDS = {"NO", "N", "FALSE", "F", "0"}
+
+
+def parse_bool(value) -> bool | None:
+    """True or False for YES/NO, Y/N, TRUE/FALSE, T/F and 1/0 in any case, else None."""
+    if isinstance(value, (bytes, bytearray)):
+        return None
+    word = str(value).strip().upper()
+    if word in TRUE_WORDS or (isinstance(value, (int, float)) and value == 1):
+        return True
+    if word in FALSE_WORDS or (isinstance(value, (int, float)) and value == 0):
+        return False
+    return None
+
+
 def to_int(value) -> int | None:
     number = to_number(value)
     if number is None:
