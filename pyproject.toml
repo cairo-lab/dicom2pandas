@@ -32,9 +32,9 @@ dependencies = [
 pandas = ["pandas>=2.2.2"]
 
 [project.urls]
-Homepage = "https://github.com/bghill/dicom2pandas"
-Issues = "https://github.com/bghill/dicom2pandas/issues"
-Changelog = "https://github.com/bghill/dicom2pandas/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/cairo-lab/dicom2pandas"
+Issues = "https://github.com/cairo-lab/dicom2pandas/issues"
+Changelog = "https://github.com/cairo-lab/dicom2pandas/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dicom2pandas = "dicom2pandas.cli:main"
