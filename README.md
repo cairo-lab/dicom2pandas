@@ -205,7 +205,7 @@ Each column, including fields inside sequences, takes its type from the first of
   `UInt16` rows of 3000 times columns of 2500 gives 28896. Totals such as `.sum()` are safe.
   Cast first (`df["Rows"].astype("Int64")`), or convert without `--compact`.
 
-Parquet stores 8 and 16-bit integers as 32 bit, so `--compact` mainly saves memory, not disk. On a strong case `compact` modes only saves about 20% in memory. This mode exists for extremely large number of images.
+Parquet stores 8 and 16-bit integers as 32 bit, so `--compact` mainly saves memory, not disk. On a strong case `--compact` mode only saves about 20% in memory. This mode exists for extremely large numbers of images.
 
 ### Shape
 

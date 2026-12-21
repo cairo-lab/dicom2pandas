@@ -16,3 +16,6 @@ wheels/
 *.errors.csv
 *.mixed_vr.csv
 schema.json
+
+# Editor settings
+.idea/
