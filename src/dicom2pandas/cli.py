@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__, schema
 from . import config as config_module
 from .convert import SchemaError, write_batches
-from .infer import collect, finish, infer
+from .infer import apply_overrides, collect, finish, infer
 from .read import find_files, normalize_deny, read_all, read_batches, resolve_record
 from .report import Report, mixed_vrs
 from .series import KEY, split_by_series
@@ -42,6 +42,11 @@ def main(argv=None) -> int:
     parser.add_argument("--schema", type=Path, help="use this schema instead of inferring")
     parser.add_argument("--write-schema", type=Path, help="save the schema used")
     parser.add_argument(
+        "--grow-schema",
+        action="store_true",
+        help="with --schema: add the columns it lacks instead of leaving them out",
+    )
+    parser.add_argument(
         "--parallel",
         action="store_true",
         help="for large file sets: several processes, staging batches on disk",
@@ -57,12 +62,20 @@ def main(argv=None) -> int:
         help=f"files per batch with --parallel (default: {DEFAULT_BATCH_SIZE})",
     )
     parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="store numbers in the smallest types that fit; arithmetic may overflow "
+        "(default: Int64 and Float64)",
+    )
+    parser.add_argument(
         "--by-series",
         action="store_true",
         help="write one row per series to OUTPUT, and what differs between files "
         "to OUTPUT's name with .files.parquet",
     )
     args = parser.parse_args(argv)
+    if args.grow_schema and not args.schema:
+        parser.error("--grow-schema needs --schema")
     for flag, value in (("--workers", args.workers), ("--batch-size", args.batch_size)):
         if value is None:
             continue
@@ -185,11 +198,14 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
 
     try:
         if pinned is None:
-            columns = schema.PROVENANCE | infer(stats, config)
+            columns = schema.PROVENANCE | infer(stats, config, args.compact)
         else:
             kept = schema.without(pinned, normalize_deny(config.deny))
             kept.pop("source_path", None)  # replaced by source_dir and file_name
-            columns = schema.PROVENANCE | kept
+            columns = schema.PROVENANCE | apply_overrides(kept, stats, config)
+            if args.grow_schema:
+                columns, added = schema.grow(columns, infer(stats, config, args.compact))
+                _log(f"{len(added)} columns were added to the schema")
         mixed = mixed_vrs(stats, columns)
         _write_mixed(mixed_path, mixed)
         for m in mixed:

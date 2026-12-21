@@ -112,16 +112,16 @@ def read(path):
 
 
 def test_types_and_values(source, tmp_path, capsys):
-    code, output = run(source, tmp_path)
+    code, output = run(source, tmp_path, "--compact")
     assert code == 0
     table, rows = read(output)
     kind = lambda name: table.schema.field(name).type
 
-    assert kind("Rows") == pa.uint16()  # rendering: VR range, not observed
-    assert kind("WindowCenter") == pa.list_(pa.float64())
-    assert kind("SeriesNumber") == pa.int32()
-    assert kind("ExposureTime") == pa.int8()
-    assert kind("Sensitivity") == pa.int16()
+    assert kind("Rows") == pa.uint16()
+    assert kind("WindowCenter") == pa.list_(pa.float32())
+    assert kind("SeriesNumber") == pa.uint32()
+    assert kind("ExposureTime") == pa.uint8()
+    assert kind("Sensitivity") == pa.uint16()
     assert kind("DetectorTemperature") == pa.float32()
     assert kind("SelectorSVValue") == pa.list_(pa.int64())
     assert kind("Modality") == pa.dictionary(pa.int32(), pa.string())
@@ -169,7 +169,7 @@ def test_deny_at_depth_and_overrides(source, tmp_path, capsys):
 
 def test_pinned_schema_round_trip_and_mismatch(source, tmp_path, capsys):
     schema = tmp_path / "schema.json"
-    code, output = run(source, tmp_path, "--write-schema", str(schema))
+    code, output = run(source, tmp_path, "--compact", "--write-schema", str(schema))
     first = pq.read_table(output)
     code, output = run(source, tmp_path, "--schema", str(schema))
     assert code == 0 and pq.read_table(output).equals(first)
@@ -179,20 +179,19 @@ def test_pinned_schema_round_trip_and_mismatch(source, tmp_path, capsys):
     code, output = run(source, tmp_path, "--schema", str(schema))
     assert code == 1 and not output.exists()
     log = capsys.readouterr().err
-    assert "KVP: not in the schema" in log
-    assert "ExposureTime: value does not fit int8" in log
+    assert "ExposureTime: value does not fit uint8" in log
     assert "3000000000" not in log
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(2**31 - 1, pa.int32()), (2**32 - 1, pa.uint32()), (2**32, pa.int64())],
+    [(-1, pa.int8()), (2**32 - 1, pa.uint32()), (2**32, pa.int64())],
 )
 def test_int64_boundaries(tmp_path, value, expected):
     root = tmp_path / "in"
     root.mkdir()
     write(root / "a", SeriesNumber=str(value))
-    code, output = run(root, tmp_path)
+    code, output = run(root, tmp_path, "--compact")
     assert code == 0
     assert pq.read_table(output).schema.field("SeriesNumber").type == expected
 
@@ -303,7 +302,7 @@ def test_staging_files_are_removed(source, tmp_path, pinned):
     extra = ["--parallel", "--workers", "1", "--batch-size", "1"]
     if pinned:  # a failing run must clean up too
         schema = tmp_path / "schema.json"
-        schema.write_text('{"version": 1, "columns": {"source_path": "string"}}')
+        schema.write_text('{"version": 1, "columns": {"Rows": "int8"}}')
         extra += ["--schema", str(schema)]
     code, output = run(source, tmp_path, *extra)
     assert code == int(pinned)
@@ -314,19 +313,79 @@ def test_output_carries_pandas_dtypes(source, tmp_path):
     for mode in ([], ["--parallel", "--workers", "1", "--batch-size", "1"]):
         code, output = run(source, tmp_path, *mode)
         frame = pandas.read_parquet(output)
-        assert code == 0 and str(frame["Rows"].dtype) == "UInt16"
+        assert code == 0 and str(frame["Rows"].dtype) == "Int64"
         assert str(frame["Modality"].dtype) == "category"
 
 
-def test_markers_are_uint8(tmp_path):
+def test_safe_math_is_the_default(tmp_path):
     root = tmp_path / "in"
     root.mkdir()
-    write(root / "a", HighBit=11, PixelRepresentation=0, PlanarConfiguration=0, BitsStored=12)
+    write(root / "a", Rows=3000, Columns=2500, HighBit=11, SliceThickness="3")
     code, output = run(root, tmp_path)
     frame = pandas.read_parquet(output)
-    assert code == 0 and str(frame["BitsStored"].dtype) == "UInt16"
-    for name, value in (("HighBit", 11), ("PixelRepresentation", 0), ("PlanarConfiguration", 0)):
-        assert str(frame[name].dtype) == "UInt8" and frame[name].iloc[0] == value
+    assert code == 0
+    for name in ("Rows", "Columns", "HighBit"):
+        assert str(frame[name].dtype) == "Int64", name
+    assert str(frame["SliceThickness"].dtype) == "Float64"  # DS, though whole
+    assert (frame["Rows"] * frame["Columns"]).iloc[0] == 7_500_000
+
+    code, output = run(root, tmp_path, "--compact")
+    frame = pandas.read_parquet(output)
+    assert str(frame["Rows"].dtype) == "UInt16" and str(frame["HighBit"].dtype) == "UInt8"
+    assert str(frame["SliceThickness"].dtype) == "UInt8"
+
+
+@pytest.mark.parametrize("compact", [[], ["--compact"]])
+def test_config_beats_the_schema_which_beats_the_mode(tmp_path, compact):
+    root = tmp_path / "in"
+    root.mkdir()
+    sequence = Sequence([item(SeriesNumber="1")])
+    write(root / "a", Rows=5, Columns=6, AnatomicRegionSequence=sequence)
+    saved = tmp_path / "schema.json"
+    first = '[types]\nRows = "int16"\nColumns = "int16"\n'
+    code, _ = run(root, tmp_path, "--write-schema", str(saved), config=first)
+    assert code == 0
+
+    second = '[types]\nRows = "int32"\nSeriesNumber = "string"\n'
+    code, output = run(root, tmp_path, "--schema", str(saved), *compact, config=second)
+    table = pq.read_table(output)
+    assert code == 0
+    assert table.schema.field("Rows").type == pa.int32()  # config over schema
+    assert table.schema.field("Columns").type == pa.int16()  # schema over mode
+    nested = table.schema.field("AnatomicRegionSequence").type.value_type
+    assert nested.field("SeriesNumber").type == pa.string()
+
+
+@pytest.mark.parametrize("key", ["deny"])
+@pytest.mark.parametrize("value", ['"PatientName"', "[1]", '{ a = "b" }'])
+def test_config_lists_must_be_lists_of_strings(source, tmp_path, capsys, key, value):
+    with pytest.raises(SystemExit) as stop:
+        run(source, tmp_path, config=f"{key} = {value}\n")
+    assert stop.value.code == 2
+    assert f"{key} must be a list of strings" in capsys.readouterr().err
+    assert not (tmp_path / "out.parquet").exists()
+
+
+@pytest.mark.parametrize("mode", [[], ["--parallel", "--workers", "1", "--batch-size", "1"]])
+def test_several_input_directories(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    for name, rows in (("two", 2), ("one", 1)):
+        (tmp_path / name / "sub").mkdir(parents=True)
+        write(tmp_path / name / "sub" / "a", Rows=rows)
+    (tmp_path / "one" / "empty").touch()
+    # A repeated directory and a nested one add no rows.
+    inputs = ["two", "one", "./two/", "one/sub"]
+    assert main([*inputs, "-o", "out.parquet", *mode]) == 0
+    frame = pandas.read_parquet("out.parquet")
+    assert frame["source_dir"].tolist() == ["two/sub", "one/sub"]  # in the order given
+    assert frame["file_name"].tolist() == ["a", "a"] and frame["Rows"].tolist() == [2, 1]
+    assert "one/empty," in (tmp_path / "out.errors.csv").read_text()
+
+
+def test_every_input_must_be_a_directory(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), str(tmp_path / "missing"), "-o", str(tmp_path / "o.parquet")])
+    assert "not a directory" in capsys.readouterr().err
 
 
 def test_mixed_vrs_are_reported(tmp_path, capsys):
@@ -382,36 +441,62 @@ def test_version(capsys):
     assert capsys.readouterr().out == f"dicom2pandas {__version__}\n"
 
 
-@pytest.mark.parametrize("key", ["deny", "rendering"])
-@pytest.mark.parametrize("value", ['"PatientName"', "[1]", '{ a = "b" }'])
-def test_config_lists_must_be_lists_of_strings(source, tmp_path, capsys, key, value):
-    with pytest.raises(SystemExit) as stop:
-        run(source, tmp_path, config=f"{key} = {value}\n")
-    assert stop.value.code == 2
-    assert f"{key} must be a list of strings" in capsys.readouterr().err
-    assert not (tmp_path / "out.parquet").exists()
+@pytest.mark.parametrize(
+    "mode", [[], ["--parallel", "--workers", "1", "--batch-size", "1"]]
+)
+def test_columns_outside_the_schema_are_left_out(source, tmp_path, capsys, mode):
+    schema = tmp_path / "schema.json"
+    schema.write_text(
+        '{"version": 1, "columns": {"Rows": "int64", "RequestAttributesSequence":'
+        ' {"list": {"struct": {"RequestedProcedureID": "string"}}}}}'
+    )
+    code, output = run(source, tmp_path, "--schema", str(schema), *mode)
+    assert code == 0
+    table, rows = read(output)
+    provenance = ["source_dir", "file_name", "file_size"]
+    assert table.column_names == [*provenance, "Rows", "RequestAttributesSequence"]
+    assert rows["a"]["RequestAttributesSequence"] == [{"RequestedProcedureID": "1"}]
+
+    log = capsys.readouterr().err
+    warnings = [line for line in log.splitlines() if "not in the schema" in line]
+    assert len(warnings) == 1 and "and " in warnings[0] and "more" in warnings[0]
+    assert "secret" not in log
 
 
-@pytest.mark.parametrize("mode", [[], ["--parallel", "--workers", "1", "--batch-size", "1"]])
-def test_several_input_directories(tmp_path, monkeypatch, mode):
-    monkeypatch.chdir(tmp_path)
-    for name, rows in (("two", 2), ("one", 1)):
-        (tmp_path / name / "sub").mkdir(parents=True)
-        write(tmp_path / name / "sub" / "a", Rows=rows)
-    (tmp_path / "one" / "empty").touch()
-    # A repeated directory and a nested one add no rows.
-    inputs = ["two", "one", "./two/", "one/sub"]
-    assert main([*inputs, "-o", "out.parquet", *mode]) == 0
-    frame = pandas.read_parquet("out.parquet")
-    assert frame["source_dir"].tolist() == ["two/sub", "one/sub"]  # in the order given
-    assert frame["file_name"].tolist() == ["a", "a"] and frame["Rows"].tolist() == [2, 1]
-    assert "one/empty," in (tmp_path / "out.errors.csv").read_text()
+@pytest.mark.parametrize(
+    "mode", [[], ["--parallel", "--workers", "1", "--batch-size", "1"]]
+)
+def test_grow_schema_updates_it_in_place(source, tmp_path, capsys, mode):
+    saved = tmp_path / "schema.json"
+    saved.write_text(
+        '{"version": 1, "columns": {"Rows": "int16", "RequestAttributesSequence":'
+        ' {"list": {"struct": {"RequestedProcedureID": "string"}}}}}'
+    )
+    arguments = ["--schema", str(saved), "--write-schema", str(saved), "--grow-schema"]
+    code, output = run(source, tmp_path, *arguments, *mode)
+    assert code == 0
+    grown = pq.read_table(output)
+    log = capsys.readouterr().err
+    assert "columns were added to the schema" in log and "not in the schema" not in log
+
+    assert grown.schema.field("Rows").type == pa.int16()  # kept
+    assert grown.schema.field("SeriesNumber").type == pa.int64()  # by the mode
+    assert grown.column_names[:5] == [
+        "source_dir", "file_name", "file_size", "Rows", "RequestAttributesSequence"
+    ]
+    nested = grown.schema.field("RequestAttributesSequence").type.value_type
+    assert nested.get_field_index("ScheduledProtocolCodeSequence") == 1  # appended
+    assert not list(tmp_path.glob("schema.json.tmp"))
+
+    code, output = run(source, tmp_path, "--schema", str(saved), *mode)
+    assert code == 0 and pq.read_table(output).equals(grown)
+    assert "not in the schema" not in capsys.readouterr().err
 
 
-def test_every_input_must_be_a_directory(tmp_path, capsys):
+def test_grow_schema_needs_a_schema(source, tmp_path, capsys):
     with pytest.raises(SystemExit):
-        main([str(tmp_path), str(tmp_path / "missing"), "-o", str(tmp_path / "o.parquet")])
-    assert "not a directory" in capsys.readouterr().err
+        run(source, tmp_path, "--grow-schema")
+    assert "--grow-schema needs --schema" in capsys.readouterr().err
 
 
 def test_value_parsers():

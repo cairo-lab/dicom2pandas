@@ -81,7 +81,7 @@ def test_loads_and_joins_in_pandas(source, tmp_path):
     convert(source, tmp_path / "s.parquet", "--by-series")
     series = pd.read_parquet(tmp_path / "s.parquet")
     files = pd.read_parquet(tmp_path / "s.files.parquet")
-    assert str(series["n_files"].dtype) == "Int32"
+    assert str(series["n_files"].dtype) == "Int64"
     assert str(series["Modality"].dtype) == "category"
     assert str(files["SliceLocation"].dtype).startswith(("Float", "Int"))
     extra = series.drop(columns=files.columns.drop("SeriesInstanceUID"), errors="ignore")

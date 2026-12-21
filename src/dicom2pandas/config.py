@@ -15,7 +15,6 @@ from .schema import SCALARS
 class Config:
     deny: list = field(default_factory=list)
     types: dict = field(default_factory=dict)
-    rendering: list = field(default_factory=list)
     categorical_ratio: float = 0.5
 
     def override(self, *names: str) -> str | None:
@@ -32,10 +31,8 @@ def load(path: Path | None) -> Config:
         raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
     config = Config(**data)
     # A bare string would be read letter by letter, so `deny` would drop nothing.
-    for key in ("deny", "rendering"):
-        value = getattr(config, key)
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            raise ValueError(f'{key} must be a list of strings, such as {key} = ["Name"]')
+    if not isinstance(config.deny, list) or not all(isinstance(v, str) for v in config.deny):
+        raise ValueError('deny must be a list of strings, such as deny = ["Name"]')
     for name, type_name in config.types.items():
         if type_name not in SCALARS or type_name == "bulk":
             allowed = ", ".join(sorted(set(SCALARS) - {"bulk"}))

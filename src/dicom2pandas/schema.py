@@ -99,8 +99,40 @@ def validate(spec, where: str) -> None:
     raise ValueError(f"invalid type for {where}: {spec!r}")
 
 
+def grow(columns: dict, found: dict, prefix: str = "") -> tuple[dict, list[str]]:
+    """Append what ``found`` has and ``columns`` does not, inside sequences too.
+
+    Types already in ``columns`` are kept. Returns the result and the added paths.
+    """
+    result, added = {}, []
+    for name, spec in columns.items():
+        other = found.get(name)
+        if _is_sequence(spec) and _is_sequence(other):
+            struct, inner = grow(
+                spec["list"]["struct"], other["list"]["struct"], f"{prefix}{name}."
+            )
+            spec = {"list": {"struct": struct}}
+            added += inner
+        result[name] = spec
+    for name, spec in found.items():
+        if name not in result:
+            result[name] = spec
+            added.append(prefix + name)
+    return result, added
+
+
+def _is_sequence(spec) -> bool:
+    return isinstance(spec, dict) and isinstance(spec.get("list"), dict) and (
+        "struct" in spec["list"]
+    )
+
+
 def save(columns: dict, path: Path) -> None:
-    Path(path).write_text(json.dumps({"version": 1, "columns": columns}, indent=2) + "\n")
+    """Write through a temporary file: this may replace the schema just read."""
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps({"version": 1, "columns": columns}, indent=2) + "\n")
+    temporary.replace(path)
 
 
 def load(path: Path) -> dict:

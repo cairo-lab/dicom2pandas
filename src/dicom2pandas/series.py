@@ -100,12 +100,12 @@ def split_by_series(
 
     series_arrays = {
         KEY: pa.array(list(numbers), type=pa.string()),
-        "n_files": pa.array(sizes, type=pa.int32()),
+        "n_files": pa.array(sizes, type=pa.int64()),
         "varying_columns": pa.array(varying_columns, type=pa.list_(pa.string())),
         **shared,
     }
     file_arrays = {KEY: pa.array(keys, type=pa.string()), **per_file}
-    added = {KEY: "string", "n_files": "int32", "varying_columns": {"list": "string"}}
+    added = {KEY: "string", "n_files": "int64", "varying_columns": {"list": "string"}}
     series_specs = added | {n: columns[n] for n in shared}
     file_specs = {KEY: "string"} | {n: columns[n] for n in per_file}
     _write(series_arrays, series_specs, series_path)

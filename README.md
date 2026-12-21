@@ -32,6 +32,7 @@ dicom2pandas INPUT_DIR -o meta.parquet              # 1 row per file
 dicom2pandas INPUT_DIR -o meta.parquet --parallel   # large file sets
 dicom2pandas INPUT_DIR -o meta.parquet --by-series  # 1 row per series (e.g. MRI)
 dicom2pandas DIR_1 DIR_2 -o meta.parquet            # several directories, one file
+dicom2pandas INPUT_DIR -o meta.parquet --compact    # smaller number types, no math
 ```
 
 ```python
@@ -42,7 +43,7 @@ df = pd.read_parquet("meta.parquet")
 
 ## What you get
 
-- Compact types: categoricals for repeated text, small integers, real dates and times.
+- Typed columns: categoricals for repeated text, numbers safe for arithmetic, real dates and times.
 - DICOM sequences kept as nested columns.
 - A schema you can save and pin, so separate batches match.
 - Warnings about possible PHI, mixed data types and unreadable files.
@@ -58,6 +59,8 @@ df = pd.read_parquet("meta.parquet")
 | `--config FILE` | TOML configuration (see below). |
 | `--write-schema FILE` | Save the schema that was used, as JSON. |
 | `--schema FILE` | Use a saved schema instead of inferring one. |
+| `--grow-schema` | With `--schema`: add the columns the schema lacks instead of leaving them out. |
+| `--compact` | Smallest number types that fit, instead of `Int64` and `Float64`. See [Types](#types). |
 | `--by-series` | One row per series instead of per file. See below. |
 | `--parallel` | Use several processes and convert in batches. Default: off. See below. |
 | `--workers N` | Number of processes, with `--parallel` only. Default: CPU count, at most 16. |
@@ -122,9 +125,6 @@ everything = files.merge(shared, on="SeriesInstanceUID")
 # Removed before anything else, at any depth. Keyword, column name, or "GGGG,EEEE".
 deny = ["PatientName", "AccessionNumber", "0010,4000"]
 
-# Elements store as Int32 (important for values which may be used in equations)
-rendering = ["SmallestImagePixelValue", "LargestImagePixelValue"]
-
 # Text becomes categorical if unique / non-null values is at most this.
 categorical_ratio = 0.5
 
@@ -148,10 +148,23 @@ dicom2pandas batch1 -o batch1.parquet --write-schema schema.json
 dicom2pandas batch2 -o batch2.parquet --schema schema.json
 ```
 
-With `--schema`, a new tag or a value that does not fit its type stops the run and
-lists the columns. Nothing is truncated or silently dropped. A column in the schema
-that the batch does not have is all null. You can edit the JSON by hand: a type is
+With `--schema`, the output has the schema's columns. A column that the files have
+and the schema does not, including a field inside a sequence, is left out, with a
+single warning that counts them and names the first ten. A column in the schema
+that the batch does not have is all null. A value that does not fit its type stops
+the run and lists the columns; nothing is truncated. You can edit the JSON by hand: a type is
 a name, `{"list": type}` or `{"struct": {name: type}}`.
+
+To let the schema pick up new columns as batches arrive, add `--grow-schema`:
+
+```bash
+dicom2pandas batch2 -o batch2.parquet --schema schema.json --grow-schema --write-schema schema.json
+```
+
+Columns already in the schema keep their types. New ones, including new fields
+inside sequences, are typed by the rules below and appended. `--write-schema`
+saves the result, and may name the same file as `--schema`. Only new columns are
+added: a value that does not fit an existing type still stops the run.
 
 ## Conversion logic
 
@@ -166,34 +179,33 @@ a name, `{"list": type}` or `{"struct": {name: type}}`.
 
 ### Types
 
-Applied to each column, including fields inside sequences. The first rule that matches wins.
+Each column, including fields inside sequences, takes its type from the first of these that names it:
 
-1. **Override** from the config.
-   Without one, `HighBit`, `PixelRepresentation` and `PlanarConfiguration` are always
-   `uint8`.
-2. **Bulk data** (binary over 64 bytes, LUT, overlay and curve data, or more than 256 values): `struct<length, sha256>`. `length` is in bytes. The data itself is not stored.
-3. **Rendering fields** with numeric values: sized from the range of the DICOM value representation (VR), not the observed values. Decimal strings become `float64`; fields that may be US or SS become `int32`.
-   These are `Rows`, `Columns`, `SamplesPerPixel`, `NumberOfFrames`, `BitsAllocated`, `BitsStored`, `PixelSpacing`, `ImagerPixelSpacing`, `PixelAspectRatio`, `PixelPaddingValue`, `PixelPaddingRangeLimit`, `RescaleIntercept`, `RescaleSlope`, `WindowCenter`, `WindowWidth`, `PixelIntensityRelationshipSign`, `LUTDescriptor`, overlay geometry, `FieldOfView*` and shutters.
-4. **Dates and times** (DA, TM, DT): `date32`, `time64[us]`, `timestamp[us]`. A UTC offset is applied; values without one are kept as written. Unparseable values become null and are counted.
-5. **Other numbers**: the narrowest type that holds the observed values.
-6. **Text** (including UIDs and identifiers, which are never turned into numbers): `category` (Arrow dictionary) if unique / non-null is at most `categorical_ratio`, else `string`. Person names and free text (PN, LT, ST, UT) stay `string`.
+1. `[types]` in the config file.
+2. The schema file given with `--schema`.
+3. The rules below.
 
-#### When a column is Int64
-
-Only when the VR is a 64-bit one (SV, or UV which gives `uint64`), when a
-non-identifier integer fits neither `int32` nor `uint32`, or when an override says so.
-The added `file_size` column is always `int64`.
-
-| Source VR | Result |
+| Data | Type |
 |---|---|
-| US, SS | at most 16 bits |
-| IS, SL | at most `int32` for conforming values |
-| UL | at most `uint32` |
-| DS, all whole numbers | narrowest integer |
-| DS, fractional | `float32` if every value survives at its written precision, else `float64` |
+| Bulk: binary over 64 bytes, LUT, overlay and curve data, or more than 256 values | `struct<length, sha256>`. `length` is in bytes; the data is not stored. |
+| Dates and times (DA, TM, DT) | `date32`, `time64[us]`, `timestamp[us]`. A UTC offset is applied; values without one are kept as written. Unparseable values become null and are counted. |
+| Numbers | Depends on the mode, below. |
+| Text, including UIDs and identifiers (never turned into numbers) | `category` if unique / non-null is at most `categorical_ratio`, else `string`. Person names and free text (PN, LT, ST, UT) stay `string`. |
 
-Parquet stores 8 and 16 bit integers as 32 bit, so narrowing mainly saves memory
-after loading. Repeated values are compressed on disk for every type.
+#### Number types
+
+| DICOM value representation | Default (safe for math) | `--compact` |
+|---|---|---|
+| Integers (US, SS, UL, SL, IS, SV) | `int64` | Smallest integer type that holds the values; unsigned if none is negative |
+| 64-bit unsigned (UV) | `uint64` | As above |
+| Decimals (DS, FL, FD) | `float64` | Whole DS values as integers above. Otherwise `float32` if every value survives at its written precision, else `float64` |
+
+- **Default:** the types follow the DICOM standard rather than the data, so separate batches agree on them.
+- **`--compact`** is for looking at values. Arithmetic between columns can overflow without any error:
+  `UInt16` rows of 3000 times columns of 2500 gives 28896. Totals such as `.sum()` are safe.
+  Cast first (`df["Rows"].astype("Int64")`), or convert without `--compact`.
+
+Parquet stores 8 and 16-bit integers as 32 bit, so `--compact` mainly saves memory, not disk. On a strong case `compact` modes only saves about 20% in memory. This mode exists for extremely large number of images.
 
 ### Shape
 

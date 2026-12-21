@@ -22,15 +22,18 @@ class SchemaError(ValueError):
     """Data does not fit the schema. Messages name columns, never values."""
 
 
+MAX_NAMED = 10  # columns listed by name in the warning about those left out
+
+
 class _Converter:
     def __init__(self):
+        self.left_out = set()  # paths of columns that are not in the schema
         self.problems = Counter()  # (path, reason)
         self.unparsed = Counter()  # path of a date or time column
         self.hashed = Counter()  # inline values in a column that holds bulk data
 
     def record(self, record: dict, columns: dict, prefix: str = "") -> dict:
-        for name in record.keys() - columns.keys():
-            self.problems[prefix + name, "not in the schema"] += 1
+        self.left_out.update(prefix + name for name in record.keys() - columns.keys())
         return {
             name: self.field(record.get(name), spec, prefix + name)
             for name, spec in columns.items()
@@ -96,7 +99,15 @@ class _Converter:
 
     def messages(self) -> list[str]:
         """Warnings about values that were not kept as written."""
-        return [
+        left_out = []
+        if self.left_out:
+            names = sorted(self.left_out)
+            listed = ", ".join(names[:MAX_NAMED])
+            more = len(names) - MAX_NAMED
+            if more > 0:
+                listed += f" and {more} more"
+            left_out = [f"{len(names)} columns are not in the schema and were left out: {listed}"]
+        return left_out + [
             f"{name}: {count} unparseable values stored as null"
             for name, count in sorted(self.unparsed.items())
         ] + [

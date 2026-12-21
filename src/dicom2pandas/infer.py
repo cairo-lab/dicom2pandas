@@ -15,50 +15,6 @@ INT_VRS = {"US", "SS", "UL", "SL", "IS", "SV", "UV"}
 NUMBER_VRS = INT_VRS | {"DS", "FL", "FD"}
 TIME_VRS = {"DA": "date32", "TM": "time64", "DT": "timestamp"}
 FREE_TEXT_VRS = {"LT", "ST", "UT", "PN"}
-# The widest type each VR can hold, used where stability matters more than size.
-VR_DOMAIN = {
-    "US": "uint16",
-    "SS": "int16",
-    "UL": "uint32",
-    "SL": "int32",
-    "IS": "int32",
-    "SV": "int64",
-    "UV": "uint64",
-    "DS": "float64",
-    "FL": "float32",
-    "FD": "float64",
-}
-# Numbers that only label a variant and are never used in arithmetic. Their
-# values are tiny, so they get a fixed type smaller than their VR (US).
-MARKERS = {"HighBit", "PixelRepresentation", "PlanarConfiguration"}
-RENDERING = {
-    "Rows",
-    "Columns",
-    "SamplesPerPixel",
-    "NumberOfFrames",
-    "BitsAllocated",
-    "BitsStored",
-    "PixelSpacing",
-    "ImagerPixelSpacing",
-    "PixelAspectRatio",
-    "PixelPaddingValue",
-    "PixelPaddingRangeLimit",
-    "RescaleIntercept",
-    "RescaleSlope",
-    "WindowCenter",
-    "WindowWidth",
-    "PixelIntensityRelationshipSign",
-    "LUTDescriptor",
-    "OverlayRows",
-    "OverlayColumns",
-    "OverlayOrigin",
-    "OverlayBitsAllocated",
-    "OverlayBitPosition",
-    "NumberOfFramesInOverlay",
-    "ImageFrameOrigin",
-}
-
-
 @dataclass
 class Stats:
     """A running summary of one column. It does not keep the values."""
@@ -156,60 +112,42 @@ def finish(stats: dict, path: tuple = ()) -> dict:
     return known
 
 
-def is_rendering(keyword: str, extra) -> bool:
-    return (
-        keyword in RENDERING
-        or keyword in extra
-        or keyword.startswith("FieldOfView")
-        or "Shutter" in keyword
-    )
-
-
-def _narrowest_int(low: int, high: int, unsigned: bool) -> str | None:
-    prefix = "u" if unsigned and low >= 0 else ""
-    candidates = [f"{prefix}int{bits}" for bits in (8, 16, 32)]
-    # uint32 before int64 for large non-negative values of signed VRs.
-    candidates += ["uint32", "int64", "uint64"]
-    for name in candidates:
+def _narrowest_int(low: int, high: int) -> str | None:
+    """The smallest integer type holding the range; unsigned if nothing is negative."""
+    prefix = "u" if low >= 0 else ""
+    for name in (*(f"{prefix}int{bits}" for bits in (8, 16, 32)), "int64", "uint64"):
         lowest, highest = INT_RANGES[name]
         if lowest <= low and high <= highest:
             return name
     return None
 
 
-def _number_type(s: Stats, config: Config) -> str | None:
+def _number_type(s: Stats, compact: bool) -> str | None:
     """Numeric type for a column, or None if some value is not numeric."""
-    if not s.numeric:
-        return None
     vrs = s.vrs
-    if "UV" in vrs:
-        return "uint64" if vrs == {"UV"} else None
-    if "SV" in vrs:
-        return "int64"
-
-    if is_rendering(s.keyword, config.rendering):
-        if " or " in s.dict_vr:  # US or SS, depending on PixelRepresentation
-            return "int32"
-        if len(vrs) == 1:
-            return VR_DOMAIN[next(iter(vrs))]
-        if vrs & {"DS", "FD", "FL"}:
-            return "float64"
-        return "int32" if vrs <= {"US", "SS"} else "int64"
+    if not s.numeric or ("UV" in vrs and vrs != {"UV"}):
+        return None
+    if not compact:
+        # The VR alone decides, so batches agree and arithmetic has room.
+        if vrs == {"UV"}:
+            return "uint64"
+        lowest, highest = INT_RANGES["int64"]
+        fits = s.low is None or (lowest <= s.low and s.high <= highest)
+        return "int64" if vrs <= INT_VRS and s.integral and fits else "float64"
 
     if not s.count:
-        return VR_DOMAIN[sorted(vrs)[0]]
-    if vrs & {"FL", "FD"}:
-        return "float32" if s.float32 else "float64"
-    if s.integral:
-        return _narrowest_int(s.low, s.high, vrs <= {"US", "UL"}) or "float64"
-    if vrs & INT_VRS - {"IS"}:
-        return "float64"
+        return "int8" if vrs <= INT_VRS else "float32"
+    if not vrs & {"FL", "FD"}:
+        if s.integral:
+            return _narrowest_int(s.low, s.high) or "float64"
+        if vrs & INT_VRS - {"IS"}:
+            return "float64"
     return "float32" if s.float32 else "float64"
 
 
-def _scalar_type(s: Stats, config: Config) -> str:
+def _scalar_type(s: Stats, config: Config, compact: bool) -> str:
     if s.vrs <= NUMBER_VRS:
-        name = _number_type(s, config)
+        name = _number_type(s, compact)
         if name:
             return name
     elif len(s.vrs) == 1 and next(iter(s.vrs)) in TIME_VRS:
@@ -228,8 +166,12 @@ def _is_list(s: Stats) -> bool:
     return s.dict_vm not in ("", "1") and not s.vrs <= BINARY_VRS
 
 
-def infer(stats: dict, config: Config, prefix: str = "") -> dict:
-    """Build specs for the columns in ``stats``, in tag order."""
+def infer(stats: dict, config: Config, compact: bool = False, prefix: str = "") -> dict:
+    """Build specs for the columns in ``stats``, in tag order.
+
+    A type in the config wins. Otherwise numbers are Int64 or Float64, or with
+    ``compact`` the smallest type that holds the values.
+    """
     columns = {}
     for name, s in sorted(stats.items(), key=lambda item: (item[1].tag, item[0])):
         path = prefix + name
@@ -240,7 +182,8 @@ def infer(stats: dict, config: Config, prefix: str = "") -> dict:
                     f"{path} is a sequence in some files and not in others; "
                     "add it to the deny-list"
                 )
-            columns[name] = {"list": {"struct": infer(s.children, config, path + ".")}}
+            children = infer(s.children, config, compact, path + ".")
+            columns[name] = {"list": {"struct": children}}
             continue
         if override:
             spec = override
@@ -248,6 +191,25 @@ def infer(stats: dict, config: Config, prefix: str = "") -> dict:
             columns[name] = "bulk"
             continue
         else:
-            spec = "uint8" if s.keyword in MARKERS else _scalar_type(s, config)
+            spec = _scalar_type(s, config, compact)
         columns[name] = {"list": spec} if _is_list(s) else spec
     return columns
+
+
+def apply_overrides(columns: dict, stats: dict, config: Config, prefix: str = "") -> dict:
+    """Put the config's types on top of a saved schema."""
+    result = {}
+    for name, spec in columns.items():
+        s = stats.get(name)
+        listed = isinstance(spec, dict) and "list" in spec
+        if listed and isinstance(spec["list"], dict):  # a sequence
+            children = s.children if s else {}
+            path = f"{prefix}{name}."
+            struct = apply_overrides(spec["list"]["struct"], children, config, path)
+            result[name] = {"list": {"struct": struct}}
+            continue
+        override = config.override(prefix + name, name, s.keyword if s else name)
+        if override:
+            spec = {"list": override} if listed else override
+        result[name] = spec
+    return result
