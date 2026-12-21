@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 import csv
 import datetime as dt
 import hashlib
@@ -11,6 +15,7 @@ from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
+from dicom2pandas import __version__
 from dicom2pandas.cli import main
 from dicom2pandas.values import fits_float32, parse_datetime, parse_time
 
@@ -368,6 +373,23 @@ def test_source_columns(source, tmp_path, monkeypatch, given, expected):
     assert frame["source_dir"].tolist() == expected
     assert frame["file_name"].tolist() == ["a", "c", "b"]
     assert "source_path" not in frame
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out == f"dicom2pandas {__version__}\n"
+
+
+@pytest.mark.parametrize("key", ["deny", "rendering"])
+@pytest.mark.parametrize("value", ['"PatientName"', "[1]", '{ a = "b" }'])
+def test_config_lists_must_be_lists_of_strings(source, tmp_path, capsys, key, value):
+    with pytest.raises(SystemExit) as stop:
+        run(source, tmp_path, config=f"{key} = {value}\n")
+    assert stop.value.code == 2
+    assert f"{key} must be a list of strings" in capsys.readouterr().err
+    assert not (tmp_path / "out.parquet").exists()
 
 
 def test_value_parsers():

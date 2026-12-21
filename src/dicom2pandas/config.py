@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Optional TOML configuration."""
 
 import tomllib
@@ -27,6 +31,11 @@ def load(path: Path | None) -> Config:
     if unknown:
         raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
     config = Config(**data)
+    # A bare string would be read letter by letter, so `deny` would drop nothing.
+    for key in ("deny", "rendering"):
+        value = getattr(config, key)
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f'{key} must be a list of strings, such as {key} = ["Name"]')
     for name, type_name in config.types.items():
         if type_name not in SCALARS or type_name == "bulk":
             allowed = ", ".join(sorted(set(SCALARS) - {"bulk"}))

@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """Command line entry point."""
 
 import argparse
@@ -8,8 +12,8 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from . import __version__, schema
 from . import config as config_module
-from . import schema
 from .convert import SchemaError, write_batches
 from .infer import collect, finish, infer
 from .read import find_files, normalize_deny, read_all, read_batches, resolve_record
@@ -29,6 +33,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="dicom2pandas", description="Convert DICOM header metadata to Parquet."
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("input", type=Path, help="directory of DICOM files (recursive)")
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--config", type=Path, help="TOML configuration")

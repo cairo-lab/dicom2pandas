@@ -1,7 +1,23 @@
 [project]
 name = "dicom2pandas"
 version = "0.1.0"
-description = "Convert DICOM header metadata to Parquet"
+description = "Convert the header metadata of many DICOM files into typed Parquet for pandas"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
+keywords = ["dicom", "pandas", "parquet", "pyarrow", "medical-imaging", "metadata"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Healthcare Industry",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
 readme = "README.md"
 authors = [
     { name = "Brandon Hill", email = "bghill.dev@gmail.com" }
@@ -11,6 +27,9 @@ dependencies = [
     "pyarrow>=16.1",
     "pydicom>=3.0.2",
 ]
+
+[project.optional-dependencies]
+pandas = ["pandas>=2.2.2"]
 
 [project.scripts]
 dicom2pandas = "dicom2pandas.cli:main"
@@ -24,3 +43,6 @@ dev = [
     "pandas>=2.2.2",
     "pytest>=9.2.0",
 ]
+
+[tool.uv.build-backend]
+source-include = ["CHANGELOG.md"]
