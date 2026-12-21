@@ -67,7 +67,7 @@ class Field(NamedTuple):
 
 
 class FileResult(NamedTuple):
-    path: str  # relative to the input root
+    path: str  # starts with the input directory as given
     size: int
     record: dict | None
     error: str | None
@@ -274,8 +274,7 @@ def resolve_record(record: dict, known: dict, path: tuple = ()) -> None:
             record[name] = resolve_field(f, known.get((*path, name)))
 
 
-def read_file(path: Path, root: Path, deny: frozenset[str]) -> FileResult:
-    relative = str(path.relative_to(root))
+def read_file(path: Path, deny: frozenset[str]) -> FileResult:
     size = 0
     # pydicom's warnings can quote header values, which may be identifying.
     pydicom.config.settings.reading_validation_mode = pydicom.config.IGNORE
@@ -287,32 +286,42 @@ def read_file(path: Path, root: Path, deny: frozenset[str]) -> FileResult:
             ds = pydicom.dcmread(path, stop_before_pixels=True)
             record = walk(ds.file_meta, deny) | walk(ds, deny)
         except Exception as exc:
-            return FileResult(relative, size, None, f"{type(exc).__name__}: {exc}"[:300])
-    return FileResult(relative, size, record, None)
+            return FileResult(str(path), size, None, f"{type(exc).__name__}: {exc}"[:300])
+    return FileResult(str(path), size, record, None)
 
 
-def find_files(root: Path, exclude=()) -> list[Path]:
-    excluded = {Path(p).resolve() for p in exclude}
+def find_files(roots, exclude=()) -> list[Path]:
+    """Every file under each root, root by root, each sorted by path.
+
+    A file already found under an earlier root is not listed again, so that
+    repeated or nested inputs do not duplicate rows.
+    """
+    skip = {Path(p).resolve() for p in exclude}
     found = []
-    for directory, _, names in os.walk(root):
-        for name in names:
-            path = Path(directory, name)
-            if path.resolve() not in excluded:
-                found.append(path)
-    return sorted(found)
+    for root in roots:
+        here, targets = [], set()
+        for directory, _, names in os.walk(root):
+            for name in names:
+                path = Path(directory, name)
+                target = path.resolve()
+                if target not in skip:
+                    here.append(path)
+                    targets.add(target)
+        found += sorted(here)
+        # Added afterwards: two links to one file within a root are both kept.
+        skip |= targets
+    return found
 
 
-def read_all(files, root: Path, deny=frozenset()) -> list[FileResult]:
+def read_all(files, deny=frozenset()) -> list[FileResult]:
     """Read every file in this process and keep all the results."""
     deny = normalize_deny(deny)
-    return [read_file(f, root, deny) for f in files]
+    return [read_file(f, deny) for f in files]
 
 
-def read_batches(
-    files, root: Path, deny=frozenset(), pool: Executor | None = None, batch_size=2000
-):
+def read_batches(files, deny=frozenset(), pool: Executor | None = None, batch_size=2000):
     """Yield lists of results in file order, holding about two batches at once."""
-    read = partial(read_file, root=root, deny=normalize_deny(deny))
+    read = partial(read_file, deny=normalize_deny(deny))
 
     def submit(start):
         chunk = files[start : start + batch_size]

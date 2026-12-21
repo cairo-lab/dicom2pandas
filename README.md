@@ -31,6 +31,7 @@ In a clone of the source, put `uv run` before each command.
 dicom2pandas INPUT_DIR -o meta.parquet              # 1 row per file
 dicom2pandas INPUT_DIR -o meta.parquet --parallel   # large file sets
 dicom2pandas INPUT_DIR -o meta.parquet --by-series  # 1 row per series (e.g. MRI)
+dicom2pandas DIR_1 DIR_2 -o meta.parquet            # several directories, one file
 ```
 
 ```python
@@ -52,7 +53,7 @@ df = pd.read_parquet("meta.parquet")
 
 | Option | Meaning |
 |---|---|
-| `INPUT_DIR` | Searched recursively. Every file is tried, whatever its extension. Symlinked directories are not followed. |
+| `INPUT_DIR ...` | One or more directories, searched recursively. Every file is tried, whatever its extension. Symlinked directories are not followed. A file reached through two of the directories is read once. |
 | `-o`, `--output` | Parquet file to write (required). |
 | `--config FILE` | TOML configuration (see below). |
 | `--write-schema FILE` | Save the schema that was used, as JSON. |
@@ -76,7 +77,7 @@ Both give the same data. With `--parallel` the output can be larger when there a
 ### Outputs
 
 - `meta.parquet`: zstd-compressed. Written through a temporary file, so a failed run does not leave a partial file.
-- `meta.errors.csv`: `source_path` and error for each file that could not be read. Rewritten on every run.
+- `meta.errors.csv`: `source_path` (starting with `INPUT_DIR` as you typed it) and error for each file that could not be read. Rewritten on every run.
 - `meta.mixed_vr.csv`: columns found with more than one DICOM type (VR). One line per column and VR, with
   `count` (files, or items inside a sequence), the type it is `stored_as`, and `changes_kind`. Rewritten on every run.
 - Warnings on stderr: unreadable files, possible PHI, `BurnedInAnnotation=YES`, duplicate `SOPInstanceUID`, unparseable dates.

@@ -34,7 +34,9 @@ def main(argv=None) -> int:
         prog="dicom2pandas", description="Convert DICOM header metadata to Parquet."
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("input", type=Path, help="directory of DICOM files (recursive)")
+    parser.add_argument(
+        "input", type=Path, nargs="+", help="directories of DICOM files (recursive)"
+    )
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--config", type=Path, help="TOML configuration")
     parser.add_argument("--schema", type=Path, help="use this schema instead of inferring")
@@ -70,8 +72,9 @@ def main(argv=None) -> int:
             parser.error(f"{flag} must be at least 1")
     workers = (args.workers or DEFAULT_WORKERS) if args.parallel else 1
 
-    if not args.input.is_dir():
-        parser.error(f"not a directory: {args.input}")
+    for directory in args.input:
+        if not directory.is_dir():
+            parser.error(f"not a directory: {directory}")
     try:
         config = config_module.load(args.config)
         pinned = schema.load(args.schema) if args.schema else None
@@ -115,7 +118,7 @@ def _write_by_series(args, batches, columns: dict) -> list[str]:
         prefix=".dicom2pandas-", dir=args.output.parent
     ) as directory:
         everything = Path(directory, "files.parquet")
-        _, messages = write_batches(batches, columns, everything, args.input)
+        _, messages = write_batches(batches, columns, everything)
         series, files, unnamed = split_by_series(
             everything, args.output, files_path, columns
         )
@@ -142,10 +145,10 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
     if args.parallel:
         _log(f"reading {len(files)} files with {workers} processes")
         size = args.batch_size or DEFAULT_BATCH_SIZE
-        incoming = read_batches(files, args.input, config.deny, pool, size)
+        incoming = read_batches(files, config.deny, pool, size)
     else:
         _log(f"reading {len(files)} files into memory with one process")
-        incoming = [read_all(files, args.input, config.deny)]
+        incoming = [read_all(files, config.deny)]
 
     # Summarize every column while reading; types are chosen at the end.
     stats, bad, count = {}, [], 0
@@ -200,7 +203,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         if args.by_series:
             messages = _write_by_series(args, resolved(), columns)
         else:
-            rows, messages = write_batches(resolved(), columns, args.output, args.input)
+            rows, messages = write_batches(resolved(), columns, args.output)
     except (SchemaError, ValueError) as exc:
         _log(f"error: {exc}")
         return 1

@@ -392,6 +392,28 @@ def test_config_lists_must_be_lists_of_strings(source, tmp_path, capsys, key, va
     assert not (tmp_path / "out.parquet").exists()
 
 
+@pytest.mark.parametrize("mode", [[], ["--parallel", "--workers", "1", "--batch-size", "1"]])
+def test_several_input_directories(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    for name, rows in (("two", 2), ("one", 1)):
+        (tmp_path / name / "sub").mkdir(parents=True)
+        write(tmp_path / name / "sub" / "a", Rows=rows)
+    (tmp_path / "one" / "empty").touch()
+    # A repeated directory and a nested one add no rows.
+    inputs = ["two", "one", "./two/", "one/sub"]
+    assert main([*inputs, "-o", "out.parquet", *mode]) == 0
+    frame = pandas.read_parquet("out.parquet")
+    assert frame["source_dir"].tolist() == ["two/sub", "one/sub"]  # in the order given
+    assert frame["file_name"].tolist() == ["a", "a"] and frame["Rows"].tolist() == [2, 1]
+    assert "one/empty," in (tmp_path / "out.errors.csv").read_text()
+
+
+def test_every_input_must_be_a_directory(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), str(tmp_path / "missing"), "-o", str(tmp_path / "o.parquet")])
+    assert "not a directory" in capsys.readouterr().err
+
+
 def test_value_parsers():
     assert parse_time("24") is None
     assert parse_datetime("20070626102154+0200") == dt.datetime(2007, 6, 26, 8, 21, 54)
