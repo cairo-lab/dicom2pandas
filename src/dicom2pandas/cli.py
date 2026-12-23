@@ -29,6 +29,12 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _info(args, message: str) -> None:
+    """Progress updates; ``-q`` silences them. Warnings and errors use ``_log``."""
+    if not args.quiet:
+        _log(message)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="dicom2pandas", description="Convert DICOM header metadata to Parquet."
@@ -38,6 +44,12 @@ def main(argv=None) -> int:
         "input", type=Path, nargs="+", help="directories of DICOM files (recursive)"
     )
     parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="no progress updates; warnings and errors are still shown",
+    )
     parser.add_argument("--config", type=Path, help="TOML configuration")
     parser.add_argument("--schema", type=Path, help="use this schema instead of inferring")
     parser.add_argument("--write-schema", type=Path, help="save the schema used")
@@ -137,8 +149,8 @@ def _write_by_series(args, batches, columns: dict) -> list[str]:
         )
     if unnamed:
         messages.append(f"{unnamed} files have no {KEY}; each is a series of its own")
-    _log(f"wrote {series[0]} series, {series[1]} columns to {args.output}")
-    _log(f"wrote {files[0]} files, {files[1]} columns to {files_path}")
+    _info(args, f"wrote {series[0]} series, {series[1]} columns to {args.output}")
+    _info(args, f"wrote {files[0]} files, {files[1]} columns to {files_path}")
     return messages
 
 
@@ -156,11 +168,11 @@ def _write_mixed(path: Path, mixed: list) -> None:
 def _convert(args, config, pinned, files, errors_path, pool, workers, staged) -> int:
     """Read every file once, then type and write what ``staged`` holds."""
     if args.parallel:
-        _log(f"reading {len(files)} files with {workers} processes")
+        _info(args, f"reading {len(files)} files with {workers} processes")
         size = args.batch_size or DEFAULT_BATCH_SIZE
         incoming = read_batches(files, config.deny, pool, size)
     else:
-        _log(f"reading {len(files)} files into memory with one process")
+        _info(args, f"reading {len(files)} files into memory with one process")
         incoming = [read_all(files, config.deny)]
 
     # Summarize every column while reading; types are chosen at the end.
@@ -205,7 +217,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
             columns = schema.PROVENANCE | apply_overrides(kept, stats, config)
             if args.grow_schema:
                 columns, added = schema.grow(columns, infer(stats, config, args.compact))
-                _log(f"{len(added)} columns were added to the schema")
+                _info(args, f"{len(added)} columns were added to the schema")
         mixed = mixed_vrs(stats, columns)
         _write_mixed(mixed_path, mixed)
         for m in mixed:
@@ -213,9 +225,9 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
                 counts = ", ".join(f"{vr}: {count}" for vr, count in m.vrs)
                 _log(f"warning: {m.column} has mixed VRs ({counts}); stored as {m.stored_as}")
         if mixed:
-            _log(f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
+            _info(args, f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
         stats.clear()
-        _log(f"writing {count} rows")
+        _info(args, f"writing {count} rows")
         if args.by_series:
             messages = _write_by_series(args, resolved(), columns)
         else:
@@ -229,5 +241,5 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
     if args.write_schema:
         schema.save(columns, args.write_schema)
     if not args.by_series:
-        _log(f"wrote {rows} rows, {len(columns)} columns to {args.output}")
+        _info(args, f"wrote {rows} rows, {len(columns)} columns to {args.output}")
     return 0
