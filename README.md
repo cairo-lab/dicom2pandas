@@ -309,6 +309,10 @@ items = pa.table({
 }).flatten()
 ```
 
+### By LLM
+A template [`templates/CLAUDE.md`](templates/CLAUDE.md) is provided to succinctly describe the file structures to a coding LLM. This should
+save you tokens and avoid constant data searches by a coding agent.
+
 ## Limits
 
 - **The Parquet file alone cannot fully render an image**.
