@@ -29,8 +29,14 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _warn(args, message: str) -> None:
+    """Warnings; ``--no-warn`` silences them. Errors always use ``_log``."""
+    if not args.no_warn:
+        _log(f"warning: {message}")
+
+
 def _info(args, message: str) -> None:
-    """Progress updates; ``-q`` silences them. Warnings and errors use ``_log``."""
+    """Progress updates; ``-q`` silences them. Warnings use ``_warn``, errors ``_log``."""
     if not args.quiet:
         _log(message)
 
@@ -49,6 +55,11 @@ def main(argv=None) -> int:
         "--quiet",
         action="store_true",
         help="no progress updates; warnings and errors are still shown",
+    )
+    parser.add_argument(
+        "--no-warn",
+        action="store_true",
+        help="no warnings; errors are still shown",
     )
     parser.add_argument("--config", type=Path, help="TOML configuration")
     parser.add_argument("--schema", type=Path, help="use this schema instead of inferring")
@@ -191,7 +202,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         writer.writerow(["source_path", "error"])
         writer.writerows((r.path, r.error) for r in bad)
     if bad:
-        _log(f"warning: {len(bad)} files could not be read; see {errors_path}")
+        _warn(args, f"{len(bad)} files could not be read; see {errors_path}")
     mixed_path = args.output.with_suffix(".mixed_vr.csv")
     _write_mixed(mixed_path, [])
     if not count:
@@ -223,7 +234,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         for m in mixed:
             if m.changes_kind:
                 counts = ", ".join(f"{vr}: {count}" for vr, count in m.vrs)
-                _log(f"warning: {m.column} has mixed VRs ({counts}); stored as {m.stored_as}")
+                _warn(args, f"{m.column} has mixed VRs ({counts}); stored as {m.stored_as}")
         if mixed:
             _info(args, f"{len(mixed)} columns have mixed VRs; all are listed in {mixed_path}")
         stats.clear()
@@ -236,7 +247,7 @@ def _convert(args, config, pinned, files, errors_path, pool, workers, staged) ->
         _log(f"error: {exc}")
         return 1
     for message in report.messages() + messages:
-        _log(f"warning: {message}")
+        _warn(args, message)
 
     if args.write_schema:
         schema.save(columns, args.write_schema)

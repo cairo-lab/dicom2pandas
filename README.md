@@ -65,6 +65,7 @@ df = pd.read_parquet("meta.parquet")
 | `--schema FILE` | Use a saved schema instead of inferring one. |
 | `--grow-schema` | With `--schema`: add the columns the schema lacks instead of leaving them out. |
 | `-q`, `--quiet` | No progress updates. Warnings and errors are still shown. |
+| `--no-warn` | No warnings. Errors are still shown. |
 | `--compact` | Smallest number types that fit, instead of `Int64` and `Float64`. See [Types](#types). |
 | `--by-series` | One row per series instead of per file. See below. |
 | `--parallel` | Use several processes and convert in batches. Default: off. See below. |
