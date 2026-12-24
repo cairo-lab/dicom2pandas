@@ -58,7 +58,7 @@ df = pd.read_parquet("meta.parquet")
 
 | Option | Meaning |
 |---|---|
-| `INPUT_DIR ...` | One or more directories, searched recursively. Every file is tried, whatever its extension. Symlinked directories are not followed. A file reached through two of the directories is read once. |
+| `INPUT_DIR ...` | One or more directories, searched recursively. Every file is tried, whatever its extension. Symlinked directories are followed, and each real directory is read once per `INPUT_DIR`. A file reached through two of the directories is read once. |
 | `-o`, `--output` | Parquet file to write (required). |
 | `--config FILE` | TOML configuration (see below). |
 | `--write-schema FILE` | Save the schema that was used, as JSON. |

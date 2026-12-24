@@ -536,3 +536,20 @@ def test_value_parsers():
     ]
     assert [parse_bool(v) for v in ("MAYBE", "", 2, b"1", "1.0")] == [None] * 5
     assert fits_float32("0.189") and not fits_float32("123456.789012")
+
+
+def test_find_files_follows_directory_links_once(tmp_path):
+    from dicom2pandas.read import find_files
+
+    root = tmp_path / "root"
+    real = tmp_path / "elsewhere"
+    (root / "a").mkdir(parents=True)
+    real.mkdir()
+    (root / "a" / "one").write_bytes(b"1")
+    (real / "two").write_bytes(b"2")
+    (root / "linked").symlink_to(real, target_is_directory=True)
+    (root / "again").symlink_to(real, target_is_directory=True)  # same directory
+    (real / "loop").symlink_to(root, target_is_directory=True)  # back to the root
+
+    names = sorted(p.name for p in find_files([root]))
+    assert names == ["one", "two"]

@@ -290,17 +290,32 @@ def read_file(path: Path, deny: frozenset[str]) -> FileResult:
     return FileResult(str(path), size, record, None)
 
 
+def _first_visit(path: str, walked: set) -> bool:
+    real = os.path.realpath(path)
+    if real in walked:
+        return False
+    walked.add(real)
+    return True
+
+
 def find_files(roots, exclude=()) -> list[Path]:
     """Every file under each root, root by root, each sorted by path.
 
     A file already found under an earlier root is not listed again, so that
-    repeated or nested inputs do not duplicate rows.
+    repeated or nested inputs do not duplicate rows. Symlinked directories are
+    followed, but each real directory is walked once per root, so a link back to
+    a parent cannot loop and two links to one directory do not repeat its files.
     """
     skip = {Path(p).resolve() for p in exclude}
     found = []
     for root in roots:
         here, targets = [], set()
-        for directory, _, names in os.walk(root):
+        walked = {os.path.realpath(root)}
+        for directory, subdirs, names in os.walk(root, followlinks=True):
+            subdirs.sort()
+            subdirs[:] = [
+                d for d in subdirs if _first_visit(os.path.join(directory, d), walked)
+            ]
             for name in names:
                 path = Path(directory, name)
                 target = path.resolve()
